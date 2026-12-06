@@ -1,0 +1,115 @@
+---
+title: "40_LogisticRegressionModel"
+output: html_document
+---
+
+## Setup
+
+```{r setup}
+source("00_requirements.R")
+source("01_funct_Plots.R")
+load("22_processedElectionData.RData")
+```
+
+
+
+
+```{r}
+
+# binary outcome variable (dem = 1, rep = 0)
+
+anes_model_data <- anes_processed %>%
+  filter(!is.na(vote_pres)) %>%
+  mutate(
+    vote_dem = ifelse(vote_pres == "Democrat", 1, 0)
+  )
+
+# train / test split (3000 / 603 test)
+set.seed(107) # reproducible
+train_indices <- sample(seq_len(nrow(anes_model_data)), size = 3000, replace = FALSE)
+
+train_data <- anes_model_data[train_indices, ]
+test_data <- anes_model_data[-train_indices, ]
+
+# fit model 1: demographic predictors only
+model_demographics <- glm(
+  vote_dem ~ age + gender + race + education_level + social_class,
+  data = train_data,
+  family = binomial(link = "logit")
+)
+
+print("Training Demographic Summary")
+
+summary(model_demographics)
+
+# calculate odds ratios and 95% confidence intervals for model 1
+odds_ratios <- exp(cbind(OR = coef(model_demographics), confint(model_demographics)))
+
+print("Demographic Odds Ratios")
+print(round(odds_ratios, 3))
+
+# evaluate model on the test data 
+
+test_data <- test_data %>% mutate(
+  prob_dem = predict(model_demographics, newdata = test_data, type = "response"),
+  pred_vote = ifelse(prob_dem >= 0.5, "Democrat", "Republican")
+)
+
+# confusion matrix 
+
+conf_matrix <- table(
+  Predicted = test_data$pred_vote, 
+  Actual    = test_data$vote_pres
+)
+# accuracy with classifying D/R
+
+test_accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+baseline_accuracy <- mean(test_data$vote_pres == "Democrat")
+
+# 5. Print Results Summary
+cat("=== TEST SET PERFORMANCE EVALUATION", "\n")
+cat("Baseline Accuracy (Majority Class):", round(baseline_accuracy * 100, 2), "%\n")
+cat("Demographic Model Test Accuracy:  ", round(test_accuracy * 100, 2), "%\n\n")
+
+cat("Confusion Matrix:\n")
+print(conf_matrix)
+
+```
+
+
+## Results of Logistic Regression Model Analysis 
+
+The overall test accuracy of the model was 65.02%, which is about 9% better than the baseline accuracy (assigning the majority class to every data point). This shows that predicting voter choice strictly from a demographic background with no party identification shortcut has an around 9% point improvement over naive guessing, which confirms that they have statistically significant predictive power about who people chose to vote for in 2024's presidential US election.
+
+To test to see whether the model was overfitting, we can use McFadden's Pseudo-R^2. An R^2 between 10% and 20% should show a realistic fit for pure demographic predictors. 
+
+```{r}
+## McFadden's Rsquared calculation 
+
+# formula = 1 - residual devience // null deviance 
+
+mcf <- 1 - (3426.9/3820.0)
+mcf
+cat("McFadden's Pseudo R Squared is", mcf, "which is 10.29%.")
+```
+
+Since 10.29% is in between 10% and 20%, plus the fact that the model was slightly more accurate with the test model and the fact that there is high statistically significance across major predictors means that there is no evidence of overfitting in this model. 
+
+From the confusion matrix, we can see that the true positive rate is 76.03%, which means that the model correctly identified 76% of all Democratic voters. This reflects the strong demographic concentration within the Democratic coalition towards Black voters, highly educated voters, and women. However, the true negative rate is only 51%, which means that the model only correctly identifies 51% of Republicans. This is because there is a broader demographic spread among Republican voters, and they are not all concentrated in one area. 
+
+When we look at key predictors, the strongest predictor seems to be race, with education level, gender, and social class also being strong predictors. When controlling for these four characteristics, age was not statistically signifiant, which shows that someone's age alone doesn't have a linear independent effect on this sample's presidential vote choice. 
+
+For race & ethnicity, black voters were 13.26x more likely to vote Democrat compared to white voters, while hispanic voters had a 2.29x higher odds and asian voters shad a 1.779x higher odds compared to white voters. MENA and multiracial/other groups were not statistically significantly different from white voters at the a = 0.05 level. This shows that black voters are the most likely race to vote democratic compared to whites, with hispanics and asians a ways behind (holding all other factors consistent). 
+
+Education level also played a large role in how someone may vote. Voters with a bachelors degree ot higher have a 3.67x higher odds of voting Democratic compared to voters with a less than high school GED education, while those currently in college or an associate degree have a 1.86x higher chance of voting democratic compared to those without a high school education, which shows that being more educated increases one's odds for voting democratic, all other factors stable. 
+
+The gender gap is also prevalent in determining voting behavior. In women, they have a 1.64x higher odds of voting Democratic compared to men, while nonbinary voters lean extremeley heavily democratic with 17.88x times the likelihood. However, nonbinary voters have an extremely wide confidence interval (3.53 - 326.17), which means that the sample size is quite small, which means that although it is still statistically significant of a correlation (p = 0.0056), it might be good to do additional research on nonbinary voters and their choice of vote. 
+
+Social class is interesting, as because the OR is 0.632 for working class, it means that working class voters actually have a 36.8% higher likelihood to vote Republican rather then Democrat, while those in the upper class have an 1.845x times higher chance of voting Democrat compared to lower class voters. This could be because the Republican presidential candidate in 2024 targeted a majority of his campaign toward working class civilians, which could have been an impact in their higher likelihood to vote Republican rather than Democrat. 
+
+Age, once controlling for race, gender, education, and social class, is not statistically significant (p = 0.712). This means that age alone does not have a strong effect independently in this sample.
+
+Overall, although this model did show some strong statistically significant predictors of how one is more likely or not more likely to vote in the 2024 presidential elections, it only has a ~65% accuracy rate, and is more accurate at finding Democratic voters (76%) as compared to finding Republican voters (51%). 
+
+
+
