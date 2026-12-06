@@ -1,0 +1,189 @@
+---
+title: "42_RandomForestModel"
+output: html_document
+---
+
+## Setup
+
+```{r setup}
+source("00_requirements.R")
+source("01_funct_Plots.R")
+source("02_funct_Models.R")
+load("22_processedElectionData.RData")
+```
+
+## Why a random forest?
+
+The second model is a random forest rather than k-nearest neighbors (KNN). Four of our five predictors are categorical, and KNN needs a distance between respondents, which is awkward to define for categories such as race and education. KNN also does not tell us which characteristics matter most, which is the main question of the project. A random forest handles categorical predictors directly, can pick up non-linear patterns and interactions that the logistic regression does not include (for example, education mattering more for one race group than another), and gives a variable importance measure for every characteristic.
+
+A random forest grows many classification trees (here 500). Each tree is fit to a bootstrap sample of the training data and, at each split, may only choose from a random subset of `mtry` predictors. The forest predicts the vote that most trees choose, and the share of trees that choose Democrat is used as the predicted probability.
+
+## Model data and train / test split
+
+We use the same complete-case data and the same 80% / 20% train/test split as the logistic regression (same helper functions and seed), and the same five demographic predictors. Party identification is again left out.
+
+```{r split}
+anes_model_data <- make_model_data(anes_processed)
+split <- split_train_test(anes_model_data)
+train_data <- split$train
+test_data  <- split$test
+
+cat("training:", nrow(train_data), "| test:", nrow(test_data), "\n")
+```
+
+## Tuning the number of predictors tried at each split (mtry)
+
+`mtry` is the main tuning setting of a random forest. We choose it with the out-of-bag (OOB) accuracy. Each tree leaves out about a third of the training respondents (those not in its bootstrap sample), and the OOB prediction for a respondent uses only the trees that did not see them. The OOB accuracy is therefore an honest estimate that uses only the training data, similar to cross-validation, and the test data are not used for tuning.
+
+```{r tune}
+rf_formula <- vote_pres ~ age + gender + race + education_level + social_class
+
+mtry_results <- map_dfr(1:5, function(m) {
+  set.seed(107)
+  fit <- randomForest(rf_formula, data = train_data, ntree = 500, mtry = m)
+  data.frame(mtry = m,
+             oob_accuracy = 1 - fit$err.rate[fit$ntree, "OOB"],
+             train_accuracy = mean(predict(fit, train_data) == train_data$vote_pres))
+})
+mtry_results %>% mutate(across(-mtry, ~ round(.x, 3)))
+
+best_mtry <- mtry_results$mtry[which.max(mtry_results$oob_accuracy)]
+cat("Chosen mtry:", best_mtry, "\n")
+```
+
+```{r tune-plot, fig.width = 6.5, fig.height = 3.2}
+mtry_results %>%
+  pivot_longer(-mtry, names_to = "measure", values_to = "accuracy") %>%
+  mutate(measure = recode(measure,
+                          oob_accuracy = "Out-of-bag (honest)",
+                          train_accuracy = "Training, in-sample")) %>%
+  ggplot(aes(x = mtry, y = accuracy, color = measure)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.5) +
+  scale_y_continuous(labels = scales::percent) +
+  scale_color_manual(values = c("Out-of-bag (honest)" = "#6a4ce2",
+                                "Training, in-sample" = "grey55")) +
+  labs(title = "Random Forest Accuracy by mtry",
+       x = "Predictors tried at each split (mtry)", y = "Accuracy", color = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+As `mtry` grows, the in-sample training accuracy rises but the OOB accuracy falls. With more predictors to choose from, the trees fit the training respondents more closely, including noise, and generalize worse. This is overfitting, and it is why `mtry` is chosen with the OOB accuracy and not the training accuracy.
+
+## Final random forest
+
+```{r fit}
+set.seed(107)
+rf_model <- randomForest(rf_formula, data = train_data, ntree = 500,
+                         mtry = best_mtry, importance = TRUE)
+rf_model
+```
+
+```{r error-plot, fig.width = 6.5, fig.height = 3}
+# the OOB error should level off well before 500 trees
+data.frame(trees = seq_len(rf_model$ntree), oob_error = rf_model$err.rate[, "OOB"]) %>%
+  ggplot(aes(x = trees, y = oob_error)) +
+  geom_line(color = "#6a4ce2") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "OOB Error Rate by Number of Trees", x = "Number of trees", y = "OOB error rate") +
+  theme_minimal()
+```
+
+## Evaluating the model on the training and test data
+
+```{r evaluate}
+# predicted probability of a Democratic vote = share of trees voting Democrat
+rf_train_prob <- predict(rf_model, train_data, type = "prob")[, "Democrat"]   # in-sample
+rf_oob_prob   <- rf_model$votes[, "Democrat"]                                # out-of-bag
+rf_test_prob  <- predict(rf_model, test_data, type = "prob")[, "Democrat"]
+
+rf_metrics <- bind_rows(
+  cbind(data = "Training (in-sample)", classification_metrics(rf_train_prob, train_data$vote_pres)),
+  cbind(data = "Training (out-of-bag)", classification_metrics(rf_oob_prob, train_data$vote_pres)),
+  cbind(data = "Test", classification_metrics(rf_test_prob, test_data$vote_pres))
+)
+rf_metrics %>% mutate(across(where(is.numeric) & !n, ~ round(.x, 3)))
+
+baseline_accuracy <- mean(test_data$vote_pres == "Democrat")
+cat("Baseline accuracy on the test data (always predict Democrat):",
+    round(100 * baseline_accuracy, 2), "%\n")
+```
+
+```{r confusion}
+confusion_table(rf_test_prob, test_data$vote_pres)
+plot_confusion(rf_test_prob, test_data$vote_pres,
+               "Random Forest: Test-Data Confusion Matrix")
+```
+
+```{r numbers, include = FALSE}
+pct <- function(x, d = 1) round(100 * x, d)
+rf_test  <- rf_metrics %>% filter(data == "Test")
+rf_train <- rf_metrics %>% filter(data == "Training (in-sample)")
+rf_oob   <- rf_metrics %>% filter(data == "Training (out-of-bag)")
+```
+
+The random forest's test accuracy is `r pct(rf_test$accuracy, 2)`%, about `r round(pct(rf_test$accuracy) - pct(baseline_accuracy))` percentage points above the `r pct(baseline_accuracy, 2)`% baseline, and its test AUC is `r sprintf("%.3f", rf_test$auc)`. Its in-sample training accuracy (`r pct(rf_train$accuracy)`%) is higher than both its OOB accuracy (`r pct(rf_oob$accuracy)`%) and its test accuracy, which shows that the forest partly memorizes the training respondents. The OOB accuracy is the honest training-data estimate, and it is close to the test accuracy. Like the logistic regression, the forest finds Democratic voters (sensitivity `r pct(rf_test$sensitivity)`%) much better than Republican voters (specificity `r pct(rf_test$specificity)`%).
+
+## Variable importance: which characteristics matter most?
+
+The permutation importance (mean decrease in accuracy) measures how much the OOB accuracy drops when the values of one characteristic are shuffled at random, which breaks its link with the vote. A large drop means the forest relies on that characteristic. A value near zero or below zero means the characteristic does not help prediction (shuffling it does no harm). The Gini importance is also shown, but it is known to favor predictors with many possible split points, such as age, so the permutation importance is the main measure.
+
+```{r importance}
+rf_importance <- importance(rf_model) %>%
+  as.data.frame() %>%
+  rownames_to_column("variable") %>%
+  select(variable, MeanDecreaseAccuracy, MeanDecreaseGini) %>%
+  arrange(desc(MeanDecreaseAccuracy))
+rf_importance %>% mutate(across(where(is.numeric), ~ round(.x, 1)))
+```
+
+```{r importance-plot, fig.width = 6.5, fig.height = 3}
+# plot_importance() is in 02_funct_Models.R
+plot_importance(rf_importance)
+```
+
+The forest ranks education and race as the most important characteristics (nearly tied), well ahead of gender and social class, and age has `r ifelse(rf_importance$MeanDecreaseAccuracy[rf_importance$variable == "age"] < 0, "negative", "near-zero")` importance: shuffling age does not make the predictions worse, so age does not help the forest predict the vote. This agrees with the logistic regression, where age was not significant once the other characteristics were held constant.
+
+## How the predicted probability changes with each characteristic (partial dependence)
+
+A random forest has no coefficients, so we use partial dependence to see the direction of each effect. For each value of one characteristic, every training respondent is given that value (keeping their other characteristics), and the forest's predicted probabilities are averaged. The result shows how the predicted probability of a Democratic vote changes with that characteristic on average.
+
+```{r partial-dependence, fig.width = 7.5, fig.height = 5.5}
+partial_dependence <- function(var) {
+  values <- if (is.factor(train_data[[var]])) levels(train_data[[var]]) else seq(20, 80, by = 5)
+  map_dfr(values, function(v) {
+    newdata <- train_data
+    newdata[[var]] <- if (is.factor(train_data[[var]])) factor(v, levels = levels(train_data[[var]])) else v
+    data.frame(variable = var, value = as.character(v),
+               prob = mean(predict(rf_model, newdata, type = "prob")[, "Democrat"]))
+  })
+}
+
+pd <- map_dfr(c("race", "education_level", "gender", "social_class"), partial_dependence) %>%
+  mutate(variable = var_labels[variable],
+         value = factor(value, levels = unique(value)))
+
+ggplot(pd, aes(x = prob, y = value)) +
+  geom_vline(xintercept = 0.5, linetype = "dashed", color = "grey50") +
+  geom_segment(aes(x = 0.5, xend = prob, yend = value), color = "grey70") +
+  geom_point(color = "#6a4ce2", size = 2.5) +
+  facet_wrap(~ variable, scales = "free_y") +
+  scale_x_continuous(labels = scales::percent) +
+  labs(title = "Random Forest Partial Dependence",
+       x = "Average predicted P(Democratic vote)", y = NULL) +
+  theme_minimal()
+
+pd_age <- partial_dependence("age")
+pd_age %>% mutate(prob = round(prob, 3))
+```
+
+The partial dependence plots show the same directions as the logistic regression odds ratios: the predicted Democratic probability is highest for Black respondents, rises with a bachelor's degree, is higher for women than men, and dips for the working class. Across ages 20 to 80 the predicted probability moves up and down within a range of about `r round(100 * diff(range(pd_age$prob)), 1)` percentage points with no steady trend, so age again has little clear effect.
+
+## Save results
+
+```{r save}
+save(rf_model, best_mtry, mtry_results, rf_train_prob, rf_oob_prob, rf_test_prob,
+     rf_metrics, rf_importance, pd, pd_age,
+     file = "43_randomForestModel.RData")
+```

@@ -8,108 +8,210 @@ output: html_document
 ```{r setup}
 source("00_requirements.R")
 source("01_funct_Plots.R")
+source("02_funct_Models.R")
 load("22_processedElectionData.RData")
 ```
 
+## Model data and train / test split
 
+The model uses only respondents with no missing value in the outcome or the predictors (complete cases), so every respondent in the training and test sets gets a prediction. The data are split at random into 80% training data and 20% test data. The helper functions in `02_funct_Models.R` make this split with a fixed seed, so the random forest in `42_RandomForestModel.Rmd` uses exactly the same training and test respondents.
 
+```{r split}
+# binary outcome variable (dem = 1, rep = 0), complete cases only
+anes_model_data <- make_model_data(anes_processed)
 
-```{r}
+# train / test split (80% / 20%)
+split <- split_train_test(anes_model_data)
+train_data <- split$train
+test_data  <- split$test
 
-# binary outcome variable (dem = 1, rep = 0)
+cat("Complete cases:", nrow(anes_model_data),
+    "| training:", nrow(train_data), "| test:", nrow(test_data), "\n")
+cat("Democratic share - training:", round(100 * mean(train_data$vote_dem), 1),
+    "% | test:", round(100 * mean(test_data$vote_dem), 1), "%\n")
+```
 
-anes_model_data <- anes_processed %>%
-  filter(!is.na(vote_pres)) %>%
-  mutate(
-    vote_dem = ifelse(vote_pres == "Democrat", 1, 0)
-  )
+## Model 1: demographic predictors only
 
-# train / test split (3000 / 603 test)
-set.seed(107) # reproducible
-train_indices <- sample(seq_len(nrow(anes_model_data)), size = 3000, replace = FALSE)
-
-train_data <- anes_model_data[train_indices, ]
-test_data <- anes_model_data[-train_indices, ]
-
-# fit model 1: demographic predictors only
+```{r model1}
+# fit model 1: demographic predictors only (no party identification)
 model_demographics <- glm(
   vote_dem ~ age + gender + race + education_level + social_class,
   data = train_data,
   family = binomial(link = "logit")
 )
 
-print("Training Demographic Summary")
-
 summary(model_demographics)
+```
 
-# calculate odds ratios and 95% confidence intervals for model 1
-odds_ratios <- exp(cbind(OR = coef(model_demographics), confint(model_demographics)))
+### Odds ratios
 
-print("Demographic Odds Ratios")
-print(round(odds_ratios, 3))
+An odds ratio (OR) above 1 means higher odds of a Democratic vote than the reference group, and an OR below 1 means lower odds (that is, higher odds of a Republican vote). The reference groups are men, White respondents, less than high school and lower class.
 
-# evaluate model on the test data 
+```{r odds-ratios}
+# odds ratios and 95% profile confidence intervals for model 1
+or_table <- exp(cbind(OR = coef(model_demographics), confint(model_demographics))) %>%
+  as.data.frame() %>%
+  rownames_to_column("term") %>%
+  mutate(p_value = summary(model_demographics)$coefficients[, 4]) %>%
+  filter(term != "(Intercept)")
 
-test_data <- test_data %>% mutate(
-  prob_dem = predict(model_demographics, newdata = test_data, type = "response"),
-  pred_vote = ifelse(prob_dem >= 0.5, "Democrat", "Republican")
+or_table %>% mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+# short helper to pull an odds ratio for the text below
+or_of <- function(t, col = "OR") round(or_table[[col]][or_table$term == t], 2)
+```
+
+```{r or-plot, fig.width = 7.5, fig.height = 5}
+# plot_odds_ratios() is in 02_funct_Models.R
+plot_odds_ratios(or_table, "Odds Ratios for a Democratic Vote (Model 1, Demographics Only)")
+```
+
+The Nonbinary confidence interval is very wide because only `r sum(train_data$gender == "Nonbinary")` nonbinary respondents are in the training data.
+
+### Which characteristics matter most? (likelihood ratio tests)
+
+The odds ratios compare single categories. To rank whole characteristics, each one is dropped from the model in turn and a likelihood ratio test (LRT) checks how much worse the model fits without it. A larger LRT statistic means the characteristic explains more of the vote after holding the other characteristics constant.
+
+```{r lrt}
+lrt_table <- drop1(model_demographics, test = "Chisq") %>%
+  as.data.frame() %>%
+  rownames_to_column("variable") %>%
+  filter(variable != "<none>") %>%
+  transmute(variable, df = Df, LRT = round(LRT, 1),
+            p_value = signif(`Pr(>Chi)`, 3)) %>%
+  arrange(desc(LRT))
+lrt_table
+```
+
+## Evaluating the model on the training and test data
+
+We evaluate the model three ways, always with a 0.5 cutoff on the predicted probability:
+
+- **Training data (in-sample):** the model predicts the same respondents it was fit on. This is optimistic.
+- **Training data (10-fold cross-validation):** each tenth of the training data is predicted by a model fit on the other nine tenths. This is an honest estimate that uses only the training data.
+- **Test data:** respondents the model never saw. This is the main measure of accuracy.
+
+```{r evaluate}
+fit_predict_logistic <- function(train, newdata) {
+  fit <- glm(vote_dem ~ age + gender + race + education_level + social_class,
+             data = train, family = binomial)
+  predict(fit, newdata = newdata, type = "response")
+}
+
+train_prob    <- fitted(model_demographics)
+train_cv_prob <- cv_probabilities(train_data, fit_predict_logistic)
+test_prob     <- predict(model_demographics, newdata = test_data, type = "response")
+
+logistic_metrics <- bind_rows(
+  cbind(data = "Training (in-sample)", classification_metrics(train_prob, train_data$vote_pres)),
+  cbind(data = "Training (10-fold CV)", classification_metrics(train_cv_prob, train_data$vote_pres)),
+  cbind(data = "Test", classification_metrics(test_prob, test_data$vote_pres))
 )
 
-# confusion matrix 
-
-conf_matrix <- table(
-  Predicted = test_data$pred_vote, 
-  Actual    = test_data$vote_pres
-)
-# accuracy with classifying D/R
-
-test_accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+# baseline: always predict the majority class of the training data (Democrat)
 baseline_accuracy <- mean(test_data$vote_pres == "Democrat")
 
-# 5. Print Results Summary
-cat("=== TEST SET PERFORMANCE EVALUATION", "\n")
-cat("Baseline Accuracy (Majority Class):", round(baseline_accuracy * 100, 2), "%\n")
-cat("Demographic Model Test Accuracy:  ", round(test_accuracy * 100, 2), "%\n\n")
-
-cat("Confusion Matrix:\n")
-print(conf_matrix)
-
+logistic_metrics %>% mutate(across(where(is.numeric) & !n, ~ round(.x, 3)))
+cat("Baseline accuracy on the test data (always predict Democrat):",
+    round(100 * baseline_accuracy, 2), "%\n")
 ```
 
-
-## Results of Logistic Regression Model Analysis 
-
-The overall test accuracy of the model was 65.02%, which is about 9% better than the baseline accuracy (assigning the majority class to every data point). This shows that predicting voter choice strictly from a demographic background with no party identification shortcut has an around 9% point improvement over naive guessing, which confirms that they have statistically significant predictive power about who people chose to vote for in 2024's presidential US election.
-
-To test to see whether the model was overfitting, we can use McFadden's Pseudo-R^2. An R^2 between 10% and 20% should show a realistic fit for pure demographic predictors. 
-
-```{r}
-## McFadden's Rsquared calculation 
-
-# formula = 1 - residual devience // null deviance 
-
-mcf <- 1 - (3426.9/3820.0)
-mcf
-cat("McFadden's Pseudo R Squared is", mcf, "which is 10.29%.")
+```{r confusion}
+cat("Test-data confusion matrix:\n")
+confusion_table(test_prob, test_data$vote_pres)
+plot_confusion(test_prob, test_data$vote_pres,
+               "Logistic Regression: Test-Data Confusion Matrix")
 ```
 
-Since 10.29% is in between 10% and 20%, plus the fact that the model was slightly more accurate with the test model and the fact that there is high statistically significance across major predictors means that there is no evidence of overfitting in this model. 
+```{r mcfadden}
+## McFadden's pseudo R-squared = 1 - residual deviance / null deviance
+mcfadden <- 1 - model_demographics$deviance / model_demographics$null.deviance
+cat("McFadden's pseudo R-squared is", round(mcfadden, 4),
+    "(", round(100 * mcfadden, 2), "% )\n")
+```
 
-From the confusion matrix, we can see that the true positive rate is 76.03%, which means that the model correctly identified 76% of all Democratic voters. This reflects the strong demographic concentration within the Democratic coalition towards Black voters, highly educated voters, and women. However, the true negative rate is only 51%, which means that the model only correctly identifies 51% of Republicans. This is because there is a broader demographic spread among Republican voters, and they are not all concentrated in one area. 
+```{r numbers, include = FALSE}
+# numbers used in the text below
+test_m  <- logistic_metrics %>% filter(data == "Test")
+train_m <- logistic_metrics %>% filter(data == "Training (in-sample)")
+cv_m    <- logistic_metrics %>% filter(data == "Training (10-fold CV)")
+pct <- function(x, d = 1) round(100 * x, d)
+```
 
-When we look at key predictors, the strongest predictor seems to be race, with education level, gender, and social class also being strong predictors. When controlling for these four characteristics, age was not statistically signifiant, which shows that someone's age alone doesn't have a linear independent effect on this sample's presidential vote choice. 
+## Results of Logistic Regression Model Analysis
 
-For race & ethnicity, black voters were 13.26x more likely to vote Democrat compared to white voters, while hispanic voters had a 2.29x higher odds and asian voters shad a 1.779x higher odds compared to white voters. MENA and multiracial/other groups were not statistically significantly different from white voters at the a = 0.05 level. This shows that black voters are the most likely race to vote democratic compared to whites, with hispanics and asians a ways behind (holding all other factors consistent). 
+The overall test accuracy of the model was `r pct(test_m$accuracy, 2)`%, which is about `r round(pct(test_m$accuracy) - pct(baseline_accuracy))` percentage points better than the baseline accuracy of `r pct(baseline_accuracy, 2)`% (assigning the majority class, Democrat, to every respondent). This shows that a voter's demographic background alone, with no party identification shortcut, has real but limited predictive power for who they chose in the 2024 presidential election. The area under the ROC curve (AUC) on the test data was `r sprintf("%.3f", test_m$auc)`, where 0.5 is no better than chance and 1 is perfect.
 
-Education level also played a large role in how someone may vote. Voters with a bachelors degree ot higher have a 3.67x higher odds of voting Democratic compared to voters with a less than high school GED education, while those currently in college or an associate degree have a 1.86x higher chance of voting democratic compared to those without a high school education, which shows that being more educated increases one's odds for voting democratic, all other factors stable. 
+To check whether the model was overfitting, we compare its accuracy on the training data with its accuracy on new data. The in-sample training accuracy (`r pct(train_m$accuracy)`%), the 10-fold cross-validated training accuracy (`r pct(cv_m$accuracy)`%) and the test accuracy (`r pct(test_m$accuracy)`%) are close to each other, so there is no evidence of serious overfitting. This is expected for a logistic regression with only `r length(coef(model_demographics))` coefficients and `r nrow(train_data)` training respondents. McFadden's pseudo R-squared is `r pct(mcfadden, 2)`%. It measures how well the model fits rather than whether it overfits, and values of about 10% to 20% are typical for models of individual vote choice that use demographics only.
 
-The gender gap is also prevalent in determining voting behavior. In women, they have a 1.64x higher odds of voting Democratic compared to men, while nonbinary voters lean extremeley heavily democratic with 17.88x times the likelihood. However, nonbinary voters have an extremely wide confidence interval (3.53 - 326.17), which means that the sample size is quite small, which means that although it is still statistically significant of a correlation (p = 0.0056), it might be good to do additional research on nonbinary voters and their choice of vote. 
+From the test-data confusion matrix, the sensitivity (true positive rate) is `r pct(test_m$sensitivity)`%, which means that the model correctly identified about `r round(pct(test_m$sensitivity))`% of Democratic voters. The specificity (true negative rate) is only `r pct(test_m$specificity)`%, so the model correctly identifies only about half of Republican voters. Part of this comes from the 0.5 cutoff: Democrats are the larger group, so the model leans toward predicting Democrat. It also reflects the demographic profile of the two coalitions in this sample. Groups such as Black voters, college graduates and women lean clearly Democratic, so the model can find many Democrats from demographics alone. Republican voters, by contrast, are mostly White (`r pct(mean(train_data$race[train_data$vote_pres == "Republican"] == "White"))`% of Republican voters in the training data), and White voters as a whole are close to evenly split (`r pct(mean(train_data$vote_pres[train_data$race == "White"] == "Democrat"))`% Democratic in the training data), so a White voter's demographics often do not say much about which way they voted.
 
-Social class is interesting, as because the OR is 0.632 for working class, it means that working class voters actually have a 36.8% higher likelihood to vote Republican rather then Democrat, while those in the upper class have an 1.845x times higher chance of voting Democrat compared to lower class voters. This could be because the Republican presidential candidate in 2024 targeted a majority of his campaign toward working class civilians, which could have been an impact in their higher likelihood to vote Republican rather than Democrat. 
+When we look at key predictors, the likelihood ratio tests show that race is the strongest characteristic (LRT = `r lrt_table$LRT[lrt_table$variable == "race"]`), followed by education (`r lrt_table$LRT[lrt_table$variable == "education_level"]`), gender (`r lrt_table$LRT[lrt_table$variable == "gender"]`) and social class (`r lrt_table$LRT[lrt_table$variable == "social_class"]`), all with p < .001. When controlling for these four characteristics, age was not statistically significant (p = `r round(lrt_table$p_value[lrt_table$variable == "age"], 3)`), which shows that age has no clear independent linear effect on vote choice in this sample.
 
-Age, once controlling for race, gender, education, and social class, is not statistically significant (p = 0.712). This means that age alone does not have a strong effect independently in this sample.
+For race & ethnicity, Black voters had `r or_of("raceBlack")` times the odds of voting Democratic compared with White voters, while Hispanic voters had `r or_of("raceHispanic")` times the odds. Asian (OR = `r or_of("raceAsian")`), Middle Eastern/North African (OR = `r or_of("raceMiddle Eastern/North African")`) and Multiracial/Other (OR = `r or_of("raceMultiracial/Other")`) voters also leaned Democratic but were not statistically significantly different from White voters at the α = 0.05 level, partly because these groups are small. This shows that Black voters are by far the most Democratic group compared with White voters, with Hispanic voters a ways behind (holding all other factors constant).
 
-Overall, although this model did show some strong statistically significant predictors of how one is more likely or not more likely to vote in the 2024 presidential elections, it only has a ~65% accuracy rate, and is more accurate at finding Democratic voters (76%) as compared to finding Republican voters (51%). 
+Education level also played a large role in how someone may vote. Voters with a bachelor's degree or higher had `r or_of("education_levelBachelors or Higher")` times the odds of voting Democratic compared with voters with less than a high school education, and voters with some college or an associate degree had `r or_of("education_levelCollege/Associate")` times the odds. High school graduates were not significantly different from those with less than high school. Being more educated is therefore associated with higher odds of voting Democratic, holding the other factors constant, and the largest jump comes with a bachelor's degree.
 
+The gender gap is also clear. Women had `r or_of("genderWoman")` times the odds of voting Democratic compared with men. Nonbinary voters lean heavily Democratic (OR = `r or_of("genderNonbinary")`), but their confidence interval is extremely wide (`r or_of("genderNonbinary", "2.5 %")` to `r or_of("genderNonbinary", "97.5 %")`) because there are very few nonbinary respondents, so this estimate is very imprecise and more data would be needed to say how large the difference really is.
 
+Social class is interesting. The OR for the working class is `r or_of("social_classWorking Class")`, which means that working-class voters had about `r round(100 * (1 - or_of("social_classWorking Class")))`% lower odds of voting Democratic (or about `r round(1 / or_of("social_classWorking Class"), 2)` times the odds of voting Republican) than lower-class voters, even after holding education, race, gender and age constant. Upper-class voters had `r or_of("social_classUpper Class")` times the odds of voting Democratic compared with lower-class voters, but this difference was not statistically significant (p = `r round(or_table$p_value[or_table$term == "social_classUpper Class"], 3)`). One possible explanation is that the Republican presidential campaign in 2024 focused heavily on working-class voters, but this data cannot show the reason for the pattern.
 
+Age, once controlling for race, gender, education, and social class, is not statistically significant. Each extra year of age multiplies the odds of a Democratic vote by `r round(or_table$OR[or_table$term == "age"], 3)`, which is almost no change (about `r round(100 * (or_table$OR[or_table$term == "age"]^10 - 1), 1)`% higher odds for a voter ten years older).
+
+Overall, although this model did show some strong statistically significant predictors of how one is more likely to vote in the 2024 presidential election, it only has a ~`r round(pct(test_m$accuracy))`% test accuracy, and it is much better at finding Democratic voters (`r round(pct(test_m$sensitivity))`%) than Republican voters (`r round(pct(test_m$specificity))`%).
+
+## Predicted probabilities for typical respondents
+
+The odds ratios are easier to understand as predicted probabilities. The plot below shows the model's predicted probability of a Democratic vote across education levels and race, for a respondent who is otherwise typical of the sample (a woman of median age, `r median(train_data$age)`, who calls herself middle class).
+
+```{r predicted-prob, fig.width = 7.5, fig.height = 4.2}
+typical <- expand_grid(
+  education_level = factor(levels(train_data$education_level), levels = levels(train_data$education_level)),
+  race = factor(levels(train_data$race), levels = levels(train_data$race))
+) %>%
+  mutate(age = median(train_data$age),
+         gender = factor("Woman", levels = levels(train_data$gender)),
+         social_class = factor("Middle Class", levels = levels(train_data$social_class)))
+
+# predictions with 95% confidence intervals (computed on the logit scale)
+link_pred <- predict(model_demographics, newdata = typical, type = "link", se.fit = TRUE)
+typical <- typical %>%
+  mutate(prob  = plogis(link_pred$fit),
+         lower = plogis(link_pred$fit - 1.96 * link_pred$se.fit),
+         upper = plogis(link_pred$fit + 1.96 * link_pred$se.fit))
+
+# plot_predicted_prob() is in 02_funct_Models.R
+plot_predicted_prob(typical, "Typical respondent: woman, median age, middle class (shaded band = 95% CI)")
+```
+
+The predicted probability rises with education within every race group, and the Black panel sits far above the others at every education level. The bands are wide for the small groups (Asian, Middle Eastern/North African and Multiracial/Other) and for the less-than-high-school level, so those predictions are less certain.
+
+## Reference model: adding party identification (Model 2)
+
+Party identification was left out of the main analysis on purpose. As a reference, Model 2 adds it to Model 1 to show how much it changes the accuracy.
+
+```{r model2}
+model_party <- update(model_demographics, . ~ . + party_id)
+party_test_prob <- predict(model_party, newdata = test_data, type = "response")
+party_metrics <- classification_metrics(party_test_prob, test_data$vote_pres)
+
+# likelihood ratio test of Model 1 vs Model 2, and AIC
+anova(model_demographics, model_party, test = "Chisq")
+AIC(model_demographics, model_party)
+party_metrics %>% mutate(across(where(is.numeric) & !n, ~ round(.x, 3)))
+```
+
+Adding party identification raises the test accuracy from `r pct(test_m$accuracy)`% to `r pct(party_metrics$accuracy)`% and the AUC from `r sprintf("%.3f", test_m$auc)` to `r sprintf("%.3f", party_metrics$auc)`, and it lowers the AIC by `r round(AIC(model_demographics) - AIC(model_party))`. This confirms that party identification nearly reproduces the vote, which is why it was kept out of the analysis of demographic determinants.
+
+## Save results
+
+The fitted model, the split and the predictions are saved so that `50_ModelComparison.Rmd` and `FinalReport.Rmd` can load them without refitting.
+
+```{r save}
+save(model_demographics, model_party, train_data, test_data,
+     train_prob, train_cv_prob, test_prob, party_test_prob,
+     logistic_metrics, party_metrics, or_table, lrt_table, mcfadden,
+     baseline_accuracy, typical,
+     file = "41_logisticModel.RData")
+```

@@ -1,0 +1,161 @@
+---
+title: "50_ModelComparison"
+output: html_document
+---
+
+## Setup
+
+This file compares the logistic regression (`40_LogisticRegressionModel.RMD`) and the random forest (`42_RandomForestModel.Rmd`). Run those two files first: they save `41_logisticModel.RData` and `43_randomForestModel.RData`. Both models use the same five demographic predictors (no party identification) and the same training and test respondents.
+
+```{r setup}
+source("00_requirements.R")
+source("01_funct_Plots.R")
+source("02_funct_Models.R")
+load("41_logisticModel.RData")
+load("43_randomForestModel.RData")
+
+pct <- function(x, d = 1) round(100 * x, d)
+```
+
+## Accuracy on the training and test data
+
+For each model we report the in-sample training accuracy, an honest training-data estimate (10-fold cross-validation for the logistic regression, out-of-bag for the random forest) and the test accuracy. All use a 0.5 cutoff.
+
+```{r metrics}
+comparison <- bind_rows(
+  cbind(model = "Logistic regression", logistic_metrics),
+  cbind(model = "Random forest", rf_metrics)
+) %>%
+  mutate(data = recode(data,
+                       "Training (10-fold CV)" = "Training (CV / OOB)",
+                       "Training (out-of-bag)" = "Training (CV / OOB)"),
+         data = factor(data, levels = c("Training (in-sample)", "Training (CV / OOB)", "Test")))
+
+comparison %>%
+  select(model, data, accuracy, sensitivity, specificity, auc) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+cat("Baseline (always predict Democrat) on the test data:", pct(baseline_accuracy, 2), "%\n")
+```
+
+```{r accuracy-plot, fig.width = 7, fig.height = 3.6}
+# plot_model_accuracy() and plot_roc() are in 02_funct_Models.R
+plot_model_accuracy(comparison, baseline_accuracy)
+```
+
+## ROC curves on the test data
+
+The ROC curve shows the sensitivity and specificity of each model for every possible cutoff, not only 0.5. The area under the curve (AUC) summarizes it: 0.5 is chance and 1 is perfect.
+
+```{r roc, fig.width = 5.5, fig.height = 4.6}
+roc_logistic <- roc(test_data$vote_pres, test_prob, levels = c("Republican", "Democrat"),
+                    direction = "<", quiet = TRUE)
+roc_rf <- roc(test_data$vote_pres, rf_test_prob, levels = c("Republican", "Democrat"),
+              direction = "<", quiet = TRUE)
+
+plot_roc(list("Logistic regression" = roc_logistic, "Random forest" = roc_rf))
+```
+
+## Confusion matrices on the test data
+
+```{r confusion, fig.width = 7.5, fig.height = 3.4}
+plot_confusion(list("Logistic regression" = test_prob, "Random forest" = rf_test_prob),
+               test_data$vote_pres, "Test-Data Confusion Matrices")
+```
+
+## Is the difference statistically significant?
+
+Both models predict the same `r nrow(test_data)` test respondents, so we can compare them with paired tests. McNemar's test compares the respondents that one model classifies correctly and the other does not. DeLong's test compares the two AUCs.
+
+```{r tests}
+correct_logistic <- (test_prob >= 0.5) == (test_data$vote_pres == "Democrat")
+correct_rf       <- (rf_test_prob >= 0.5) == (test_data$vote_pres == "Democrat")
+table(Logistic_correct = correct_logistic, RandomForest_correct = correct_rf)
+
+mcnemar_result <- mcnemar.test(table(correct_logistic, correct_rf))
+mcnemar_result
+
+delong_result <- roc.test(roc_logistic, roc_rf, method = "delong")
+delong_result
+```
+
+## A second check: 10-fold cross-validation on all the data
+
+One test set of `r nrow(test_data)` respondents gives an accuracy with a margin of error of roughly ±`r round(100 * 1.96 * sqrt(0.63 * 0.37 / nrow(test_data)), 1)` percentage points, so a small difference between models could be luck of the split. As a second check, we run 10-fold cross-validation on all `r nrow(train_data) + nrow(test_data)` complete-case respondents, using the same folds for both models, and compare the accuracy in each fold.
+
+```{r cv-all}
+all_data <- bind_rows(train_data, test_data)
+
+fit_predict_logistic <- function(train, newdata) {
+  fit <- glm(vote_dem ~ age + gender + race + education_level + social_class,
+             data = train, family = binomial)
+  predict(fit, newdata = newdata, type = "response")
+}
+fit_predict_rf <- function(train, newdata) {
+  set.seed(107)
+  fit <- randomForest(vote_pres ~ age + gender + race + education_level + social_class,
+                      data = train, ntree = 500, mtry = best_mtry)
+  predict(fit, newdata, type = "prob")[, "Democrat"]
+}
+
+set.seed(2024)
+folds <- sample(rep(1:10, length.out = nrow(all_data)))
+cv_folds <- map_dfr(1:10, function(f) {
+  train_f <- all_data[folds != f, ]
+  test_f  <- all_data[folds == f, ]
+  data.frame(
+    fold = f,
+    logistic = classification_metrics(fit_predict_logistic(train_f, test_f), test_f$vote_pres)$accuracy,
+    random_forest = classification_metrics(fit_predict_rf(train_f, test_f), test_f$vote_pres)$accuracy
+  )
+})
+
+cv_folds %>% mutate(difference = logistic - random_forest) %>%
+  mutate(across(-fold, ~ round(.x, 3)))
+
+cv_summary <- cv_folds %>%
+  summarise(logistic_mean = mean(logistic), rf_mean = mean(random_forest),
+            logistic_better_folds = sum(logistic > random_forest),
+            rf_better_folds = sum(random_forest > logistic))
+cv_summary %>% mutate(across(ends_with("mean"), ~ round(.x, 3)))
+
+cv_t <- t.test(cv_folds$logistic, cv_folds$random_forest, paired = TRUE)
+cv_t
+```
+
+## Which characteristics matter most? Agreement between the models
+
+```{r importance-compare}
+importance_compare <- lrt_table %>%
+  select(variable, LRT, p_value) %>%
+  mutate(logistic_rank = rank(-LRT)) %>%
+  left_join(rf_importance %>%
+              transmute(variable, rf_importance = round(MeanDecreaseAccuracy, 1),
+                        rf_rank = rank(-MeanDecreaseAccuracy)),
+            by = "variable") %>%
+  mutate(variable = var_labels[variable]) %>%
+  arrange(logistic_rank)
+importance_compare
+```
+
+```{r numbers, include = FALSE}
+lr_test <- comparison %>% filter(model == "Logistic regression", data == "Test")
+rf_test <- comparison %>% filter(model == "Random forest", data == "Test")
+```
+
+## Which model is better?
+
+On the test data, the logistic regression was correct for `r pct(lr_test$accuracy, 1)`% of respondents and the random forest for `r pct(rf_test$accuracy, 1)`%, both above the `r pct(baseline_accuracy, 1)`% baseline. The logistic regression also had the higher test AUC (`r sprintf("%.3f", lr_test$auc)` vs. `r sprintf("%.3f", rf_test$auc)`) and a better balance between finding Democratic voters (sensitivity `r pct(lr_test$sensitivity)`% vs. `r pct(rf_test$sensitivity)`%) and Republican voters (specificity `r pct(lr_test$specificity)`% vs. `r pct(rf_test$specificity)`%). However, the accuracy difference is small and not statistically significant (McNemar p = `r sprintf("%.2f", mcnemar_result$p.value)`; DeLong test of the AUCs p = `r sprintf("%.2f", delong_result$p.value)`). The 10-fold cross-validation on all the data gives the same picture: mean accuracy `r pct(cv_summary$logistic_mean)`% for the logistic regression and `r pct(cv_summary$rf_mean)`% for the random forest, with the logistic regression ahead in `r cv_summary$logistic_better_folds` folds, the random forest ahead in `r cv_summary$rf_better_folds` and a tie in the rest (paired t-test p = `r sprintf("%.2f", cv_t$p.value)`).
+
+The two models also behave differently on the training data. The logistic regression's in-sample, cross-validated and test accuracies are almost the same, so it does not overfit. The random forest's in-sample accuracy is several points higher than its out-of-bag and test accuracies, so it fits some noise in the training data. Its extra flexibility (non-linear effects and interactions) did not lead to better predictions, which suggests that the demographic effects are mostly simple, additive differences between groups that the logistic regression already captures.
+
+We therefore prefer the **logistic regression**. It is at least as accurate as the random forest, it does not overfit, and it is much easier to interpret, because its odds ratios give the direction and size of every effect with a confidence interval and a p-value.
+
+Both models agree on which characteristics matter most. Race and education are the two strongest determinants of vote choice in both models, followed by gender and social class, and age contributes almost nothing once the other characteristics are taken into account. The main limit of both models is the same: with demographics alone, roughly a third of voters are misclassified, and most of the errors are Republican voters predicted to be Democrats.
+
+## Save results
+
+```{r save}
+save(comparison, roc_logistic, roc_rf, mcnemar_result, delong_result, cv_folds, cv_summary, cv_t,
+     importance_compare, file = "51_modelComparison.RData")
+```

@@ -142,6 +142,51 @@ test_vote_association(anes_processed, "party_id")
 
 Analysis: Party identification was very strongly related to vote choice, χ²(3) ≈ 2189.0, p < .001. Of the Democratic identifiers, 97.7% voted Democratic, and of the Republican identifiers, 93.5% voted Republican. Independent/None respondents split 56.8% Democratic and 43.2% Republican. Only 111 respondents voted against their party (78 Republicans voted Democratic and 33 Democrats voted Republican). Because party identification almost reproduces the vote, it will dominate any model that includes it, so later models should be fit both with and without it to see what demographics explain on their own.
 
+## Combinations of characteristics
+
+The plots above look at one characteristic at a time. The heat maps below show the Democratic share for combinations of two characteristics, to see whether some characteristics matter more together than separately. Blue cells were majority Democratic, red cells majority Republican, and cells with fewer than 20 respondents are left gray because their percentages are unreliable.
+
+```{r heatmap-race-education, fig.width = 7.5, fig.height = 4}
+plot_vote_heatmap(anes_processed, "education_level", "race",
+                  "Democratic Share by Race and Education", "Education Level", "Race / Ethnicity")
+```
+
+Analysis: Education matters within almost every race group. Among White respondents, the Democratic share is well below half for every group without a bachelor's degree and above half for those with one. Black respondents are strongly Democratic at every education level, so education changes their vote much less. The education gap is therefore largest among White respondents, which is a sign of a race-by-education interaction.
+
+```{r heatmap-gender-age, fig.width = 7, fig.height = 3}
+plot_vote_heatmap(filter(anes_processed, gender %in% c("Man", "Woman")),
+                  "age_group", "gender",
+                  "Democratic Share by Gender and Age Group", "Age Group", "Gender")
+```
+
+Analysis: Women were more Democratic than men in every age group, by 7 to 14 percentage points. Women aged 18-29 were the most Democratic group (69%), while men were close to evenly split at every age (48% to 55% Democratic), and men aged 60 and older were the only group with a slight Republican majority. Among men, the Democratic share falls steadily with age, which helps explain the small overall age difference. The Nonbinary and Other groups are left out of this plot because they are too small to split by age.
+
+## Presidential vote and House vote
+
+```{r house-vote, fig.width = 6.5, fig.height = 3.4}
+anes_processed %>%
+  mutate(vote_house = factor(vote_house, levels = c("Democrat", "Republican", "Other"),
+                             labels = c("Democrat", "Republican", "Other / no House vote"))) %>%
+  ggplot(aes(x = vote_pres, fill = vote_house)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_manual(values = c("Democrat" = "#2166AC", "Republican" = "#B2182B",
+                               "Other / no House vote" = "grey75")) +
+  labs(title = "U.S. House Vote by 2024 Presidential Vote",
+       x = "Presidential Vote", y = "Share of Respondents", fill = "House Vote") +
+  theme_minimal()
+
+anes_processed %>% count(vote_pres, vote_house) %>%
+  group_by(vote_pres) %>% mutate(pct = round(100 * n / sum(n), 1))
+
+# split-ticket voting among respondents who voted for a major-party House candidate
+two_party_house <- anes_processed %>% filter(vote_house %in% c("Democrat", "Republican"))
+split_ticket <- two_party_house %>% filter(vote_house != as.character(vote_pres))
+nrow(split_ticket); round(100 * nrow(split_ticket) / nrow(two_party_house), 1)
+```
+
+Analysis: Most respondents voted for the same party for president and for the House. Among the `r nrow(two_party_house)` respondents who reported voting for a Democratic or Republican House candidate, only `r nrow(split_ticket)` (`r round(100 * nrow(split_ticket) / nrow(two_party_house), 1)`%) split their ticket. The "Other / no House vote" group (`r sum(anes_processed$vote_house == "Other")` respondents) is mostly respondents for whom the House question did not apply (for example, because they did not vote in the House race), together with a few who refused or did not know and a few who voted for another candidate, so it should not be read as support for a third party.
+
 ## Summary
 
 All of the results above are associations, not causal effects. They are unweighted, they exclude respondents with a missing value for the variable being compared, and they include only respondents who reported voting for a Democratic or Republican presidential candidate, so they should not be generalized to all U.S. voters.
