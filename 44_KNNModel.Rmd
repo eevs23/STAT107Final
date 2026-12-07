@@ -1,0 +1,147 @@
+---
+title: "44_KNNModel"
+output: html_document
+---
+
+## Setup
+
+```{r setup}
+source("00_requirements.R")
+source("01_funct_Plots.R")
+source("02_funct_Models.R")
+load("22_processedElectionData.RData")
+```
+
+## Why k-nearest neighbors?
+
+The third model is k-nearest neighbors (KNN). The logistic regression assumes that each characteristic shifts the log-odds of a Democratic vote by a fixed amount, and the random forest builds its predictions from many decision trees. KNN makes no assumption about the form of the relationship at all: it predicts a respondent's vote from the votes of the k training respondents who are most similar to them. If KNN cannot beat the logistic regression either, that is further evidence that the limit on accuracy comes from the demographic predictors themselves, not from the choice of model.
+
+## Model data and train / test split
+
+We use the same complete-case data and the same 80% / 20% train/test split as the logistic regression and the random forest (same helper functions and seed), and the same five demographic predictors. Party identification is left out of the main model.
+
+```{r split}
+anes_model_data <- make_model_data(anes_processed)
+split <- split_train_test(anes_model_data)
+train_data <- split$train
+test_data  <- split$test
+
+cat("training:", nrow(train_data), "| test:", nrow(test_data), "\n")
+```
+
+## Encoding the predictors
+
+KNN measures similarity with the Euclidean distance between respondents, so the predictors must be numbers on comparable scales. `make_knn_matrix()` in `02_funct_Models.R` one-hot encodes every categorical predictor (one 0/1 column per category) and min-max scales age to the range 0 to 1, using the youngest and oldest ages in the training data. Two respondents who differ in one category are then $\sqrt{2}$ apart on that characteristic, and a full 18-to-80 age gap adds a distance of 1, so no single characteristic dominates the distance.
+
+```{r encode}
+x_example <- make_knn_matrix(train_data, demographic_vars, range(train_data$age))
+dim(x_example)
+head(x_example, 3)
+```
+
+Because four of the five predictors are categorical, many respondents have the same values on all of them and differ only in age. Each respondent therefore has many neighbors at almost the same distance. `class::knn()` includes every neighbor tied with the k-th nearest one in the vote, so the predictions do not depend on an arbitrary choice among tied neighbors.
+
+## Choosing k with 10-fold cross-validation
+
+k controls how flexible the model is. With k = 1, each respondent is classified by a single neighbor, which fits noise in the training data (overfitting). With a very large k, every respondent is classified close to the overall majority (underfitting). We try odd values of k from 1 to 151 (odd values avoid tied votes) and estimate each one's accuracy with 10-fold cross-validation on the training data only. The test data are not used to choose k.
+
+```{r tune}
+k_grid <- seq(1, 151, by = 2)
+cv_k_results <- cv_knn_accuracy(train_data, k_grid)
+
+best_k <- cv_k_results$k[which.max(cv_k_results$cv_accuracy)]
+cv_k_results %>% slice_max(cv_accuracy, n = 5) %>% mutate(across(-k, ~ round(.x, 3)))
+cat("Chosen k:", best_k, "\n")
+```
+
+```{r tune-plot, fig.width = 6.5, fig.height = 3.2}
+ggplot(cv_k_results, aes(x = k, y = cv_accuracy)) +
+  geom_ribbon(aes(ymin = cv_accuracy - cv_se, ymax = cv_accuracy + cv_se),
+              fill = model_colors[["KNN"]], alpha = 0.15) +
+  geom_line(color = model_colors[["KNN"]], linewidth = 0.8) +
+  geom_point(data = filter(cv_k_results, k == best_k), color = model_colors[["KNN"]], size = 2.8) +
+  geom_hline(yintercept = mean(train_data$vote_pres == "Democrat"),
+             linetype = "dashed", color = "grey40") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "KNN: 10-Fold Cross-Validated Accuracy by k",
+       subtitle = "Shaded band = +/- 1 standard error across folds; dashed line = always predict Democrat",
+       x = "Number of neighbors (k)", y = "CV accuracy") +
+  theme_minimal()
+```
+
+```{r tune-numbers, include = FALSE}
+pct <- function(x, d = 1) round(100 * x, d)
+acc_k1 <- cv_k_results$cv_accuracy[cv_k_results$k == 1]
+acc_best <- max(cv_k_results$cv_accuracy)
+```
+
+With k = 1 the cross-validated accuracy is only `r pct(acc_k1)`%, close to the baseline, because a single neighbor is a noisy guide. Accuracy rises quickly as k grows and then levels off around `r pct(acc_best)`%; beyond about k = 50 the curve is flat and the differences between values of k are smaller than one standard error. The chosen k = `r best_k` is therefore not much better than its neighbors, and any k in the flat region would give nearly the same results.
+
+## Evaluating the model on the training and test data
+
+We evaluate KNN the same way as the other two models, with a 0.5 cutoff on the predicted probability (the share of the k neighbors who voted Democratic):
+
+- **Training data (in-sample):** each training respondent is predicted with the training data that includes them, which is optimistic.
+- **Training data (10-fold cross-validation):** each tenth of the training data is predicted by KNN fit on the other nine tenths, using the same folds as the logistic regression.
+- **Test data:** respondents the model never saw.
+
+```{r evaluate}
+fit_predict_knn <- function(train, newdata) knn_prob(train, newdata, k = best_k)
+
+set.seed(107) # class::knn breaks exact ties in the vote at random
+knn_train_prob <- knn_prob(train_data, train_data, k = best_k)
+knn_cv_prob    <- cv_probabilities(train_data, fit_predict_knn)
+set.seed(107)
+knn_test_prob  <- knn_prob(train_data, test_data, k = best_k)
+
+knn_metrics <- bind_rows(
+  cbind(data = "Training (in-sample)", classification_metrics(knn_train_prob, train_data$vote_pres)),
+  cbind(data = "Training (10-fold CV)", classification_metrics(knn_cv_prob, train_data$vote_pres)),
+  cbind(data = "Test", classification_metrics(knn_test_prob, test_data$vote_pres))
+)
+knn_metrics %>% mutate(across(where(is.numeric) & !n, ~ round(.x, 3)))
+
+baseline_accuracy <- mean(test_data$vote_pres == "Democrat")
+cat("Baseline accuracy on the test data (always predict Democrat):",
+    round(100 * baseline_accuracy, 2), "%\n")
+```
+
+```{r confusion}
+confusion_table(knn_test_prob, test_data$vote_pres)
+plot_confusion(knn_test_prob, test_data$vote_pres, "KNN: Test-Data Confusion Matrix")
+```
+
+```{r numbers, include = FALSE}
+knn_test  <- knn_metrics %>% filter(data == "Test")
+knn_train <- knn_metrics %>% filter(data == "Training (in-sample)")
+knn_cv    <- knn_metrics %>% filter(data == "Training (10-fold CV)")
+```
+
+KNN with k = `r best_k` was correct for `r pct(knn_test$accuracy, 2)`% of the test respondents, about `r round(pct(knn_test$accuracy) - pct(baseline_accuracy))` percentage points above the `r pct(baseline_accuracy, 2)`% baseline, with a test AUC of `r sprintf("%.3f", knn_test$auc)`. Its in-sample accuracy (`r pct(knn_train$accuracy)`%), cross-validated accuracy (`r pct(knn_cv$accuracy)`%) and test accuracy are close to each other, so with this large k the model does not overfit. Like the other two models, KNN finds Democratic voters (sensitivity `r pct(knn_test$sensitivity)`%) much more easily than Republican voters (specificity `r pct(knn_test$specificity)`%). Several groups are strongly Democratic (Black respondents, college graduates), so a Democratic voter's nearest neighbors are often mostly Democrats; Republican voters are mostly White respondents, a group that is close to evenly split, so their neighbors are often mixed or majority Democratic.
+
+## Reference: adding party identification
+
+As for the logistic regression, we refit KNN with party identification added to the five demographics (k chosen again by 10-fold cross-validation) to see how much it changes the accuracy.
+
+```{r party}
+party_vars <- c(demographic_vars, "party_id")
+cv_k_party <- cv_knn_accuracy(train_data, k_grid, predictors = party_vars)
+best_k_party <- cv_k_party$k[which.max(cv_k_party$cv_accuracy)]
+
+set.seed(107)
+knn_party_test_prob <- knn_prob(train_data, test_data, k = best_k_party, predictors = party_vars)
+knn_party_metrics <- classification_metrics(knn_party_test_prob, test_data$vote_pres)
+
+cat("Chosen k with party ID:", best_k_party, "\n")
+knn_party_metrics %>% mutate(across(where(is.numeric) & !n, ~ round(.x, 3)))
+```
+
+Adding party identification raises the KNN test accuracy from `r pct(knn_test$accuracy)`% to `r pct(knn_party_metrics$accuracy)`% and the AUC from `r sprintf("%.3f", knn_test$auc)` to `r sprintf("%.3f", knn_party_metrics$auc)`, almost exactly the same jump as for the logistic regression. Whatever the model, party identification carries far more information about the vote than all five demographics together.
+
+## Save results
+
+```{r save}
+save(best_k, cv_k_results, knn_train_prob, knn_cv_prob, knn_test_prob, knn_metrics,
+     best_k_party, cv_k_party, knn_party_test_prob, knn_party_metrics,
+     file = "45_knnModel.RData")
+```

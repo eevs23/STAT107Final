@@ -1,11 +1,13 @@
 ---
 title: "50_ModelComparison"
-output: html_document
+output:
+  pdf_document: default
+  html_document: default
 ---
 
 ## Setup
 
-This file compares the logistic regression (`40_LogisticRegressionModel.RMD`) and the random forest (`42_RandomForestModel.Rmd`). Run those two files first: they save `41_logisticModel.RData` and `43_randomForestModel.RData`. Both models use the same five demographic predictors (no party identification) and the same training and test respondents.
+This file compares the logistic regression (`40_LogisticRegressionModel.RMD`), the random forest (`42_RandomForestModel.Rmd`) and k-nearest neighbors (`44_KNNModel.Rmd`). Run those three files first: they save `41_logisticModel.RData`, `43_randomForestModel.RData` and `45_knnModel.RData`. All three models use the same five demographic predictors (no party identification) and the same training and test respondents.
 
 ```{r setup}
 source("00_requirements.R")
@@ -13,18 +15,20 @@ source("01_funct_Plots.R")
 source("02_funct_Models.R")
 load("41_logisticModel.RData")
 load("43_randomForestModel.RData")
+load("45_knnModel.RData")
 
 pct <- function(x, d = 1) round(100 * x, d)
 ```
 
 ## Accuracy on the training and test data
 
-For each model we report the in-sample training accuracy, an honest training-data estimate (10-fold cross-validation for the logistic regression, out-of-bag for the random forest) and the test accuracy. All use a 0.5 cutoff.
+For each model we report the in-sample training accuracy, an honest training-data estimate (10-fold cross-validation for the logistic regression and KNN, out-of-bag for the random forest) and the test accuracy. All use a 0.5 cutoff.
 
 ```{r metrics}
 comparison <- bind_rows(
   cbind(model = "Logistic regression", logistic_metrics),
-  cbind(model = "Random forest", rf_metrics)
+  cbind(model = "Random forest", rf_metrics),
+  cbind(model = "KNN", knn_metrics)
 ) %>%
   mutate(data = recode(data,
                        "Training (10-fold CV)" = "Training (CV / OOB)",
@@ -52,20 +56,21 @@ roc_logistic <- roc(test_data$vote_pres, test_prob, levels = c("Republican", "De
                     direction = "<", quiet = TRUE)
 roc_rf <- roc(test_data$vote_pres, rf_test_prob, levels = c("Republican", "Democrat"),
               direction = "<", quiet = TRUE)
-
-plot_roc(list("Logistic regression" = roc_logistic, "Random forest" = roc_rf))
+roc_knn <- roc(test_data$vote_pres, knn_test_prob, levels = c("Republican", "Democrat"),
+               direction = "<", quiet = TRUE)
+plot_roc(list("Logistic regression" = roc_logistic, "Random forest" = roc_rf, "KNN" = roc_knn))
 ```
 
 ## Confusion matrices on the test data
 
-```{r confusion, fig.width = 7.5, fig.height = 3.4}
-plot_confusion(list("Logistic regression" = test_prob, "Random forest" = rf_test_prob),
+```{r confusion, fig.width = 9, fig.height = 3.4}
+plot_confusion(list("Logistic regression" = test_prob, "Random forest" = rf_test_prob, "KNN" = knn_test_prob),
                test_data$vote_pres, "Test-Data Confusion Matrices")
 ```
 
 ## Is the difference statistically significant?
 
-Both models predict the same `r nrow(test_data)` test respondents, so we can compare them with paired tests. McNemar's test compares the respondents that one model classifies correctly and the other does not. DeLong's test compares the two AUCs.
+All models predict the same `r nrow(test_data)` test respondents, so we can compare them with paired tests. McNemar's test compares the respondents that one model classifies correctly and the other does not. DeLong's test compares two AUCs. We compare the logistic regression with each of the other two models.
 
 ```{r tests}
 correct_logistic <- (test_prob >= 0.5) == (test_data$vote_pres == "Democrat")
@@ -77,11 +82,20 @@ mcnemar_result
 
 delong_result <- roc.test(roc_logistic, roc_rf, method = "delong")
 delong_result
+
+correct_knn <- (knn_test_prob >= 0.5) == (test_data$vote_pres == "Democrat")
+table(Logistic_correct = correct_logistic, KNN_correct = correct_knn)
+
+mcnemar_knn <- mcnemar.test(table(correct_logistic, correct_knn))
+mcnemar_knn
+
+delong_knn <- roc.test(roc_logistic, roc_knn, method = "delong")
+delong_knn
 ```
 
 ## A second check: 10-fold cross-validation on all the data
 
-One test set of `r nrow(test_data)` respondents gives an accuracy with a margin of error of roughly ±`r round(100 * 1.96 * sqrt(0.63 * 0.37 / nrow(test_data)), 1)` percentage points, so a small difference between models could be luck of the split. As a second check, we run 10-fold cross-validation on all `r nrow(train_data) + nrow(test_data)` complete-case respondents, using the same folds for both models, and compare the accuracy in each fold.
+One test set of `r nrow(test_data)` respondents gives an accuracy with a margin of error of roughly ±`r round(100 * 1.96 * sqrt(0.63 * 0.37 / nrow(test_data)), 1)` percentage points, so a small difference between models could be luck of the split. As a second check, we run 10-fold cross-validation on all `r nrow(train_data) + nrow(test_data)` complete-case respondents, using the same folds for all models, and compare the accuracy in each fold.
 
 ```{r cv-all}
 all_data <- bind_rows(train_data, test_data)
@@ -98,6 +112,8 @@ fit_predict_rf <- function(train, newdata) {
   predict(fit, newdata, type = "prob")[, "Democrat"]
 }
 
+fit_predict_knn <- function(train, newdata) knn_prob(train, newdata, k = best_k)
+
 set.seed(2024)
 folds <- sample(rep(1:10, length.out = nrow(all_data)))
 cv_folds <- map_dfr(1:10, function(f) {
@@ -106,7 +122,8 @@ cv_folds <- map_dfr(1:10, function(f) {
   data.frame(
     fold = f,
     logistic = classification_metrics(fit_predict_logistic(train_f, test_f), test_f$vote_pres)$accuracy,
-    random_forest = classification_metrics(fit_predict_rf(train_f, test_f), test_f$vote_pres)$accuracy
+    random_forest = classification_metrics(fit_predict_rf(train_f, test_f), test_f$vote_pres)$accuracy,
+    knn = classification_metrics(fit_predict_knn(train_f, test_f), test_f$vote_pres)$accuracy
   )
 })
 
@@ -115,12 +132,15 @@ cv_folds %>% mutate(difference = logistic - random_forest) %>%
 
 cv_summary <- cv_folds %>%
   summarise(logistic_mean = mean(logistic), rf_mean = mean(random_forest),
+            knn_mean = mean(knn),
             logistic_better_folds = sum(logistic > random_forest),
             rf_better_folds = sum(random_forest > logistic))
 cv_summary %>% mutate(across(ends_with("mean"), ~ round(.x, 3)))
 
 cv_t <- t.test(cv_folds$logistic, cv_folds$random_forest, paired = TRUE)
 cv_t
+cv_t_knn <- t.test(cv_folds$logistic, cv_folds$knn, paired = TRUE)
+cv_t_knn
 ```
 
 ## Which characteristics matter most? Agreement between the models
@@ -141,21 +161,25 @@ importance_compare
 ```{r numbers, include = FALSE}
 lr_test <- comparison %>% filter(model == "Logistic regression", data == "Test")
 rf_test <- comparison %>% filter(model == "Random forest", data == "Test")
+knn_test <- comparison %>% filter(model == "KNN", data == "Test")
 ```
 
 ## Which model is better?
 
 On the test data, the logistic regression was correct for `r pct(lr_test$accuracy, 1)`% of respondents and the random forest for `r pct(rf_test$accuracy, 1)`%, both above the `r pct(baseline_accuracy, 1)`% baseline. The logistic regression also had the higher test AUC (`r sprintf("%.3f", lr_test$auc)` vs. `r sprintf("%.3f", rf_test$auc)`) and a better balance between finding Democratic voters (sensitivity `r pct(lr_test$sensitivity)`% vs. `r pct(rf_test$sensitivity)`%) and Republican voters (specificity `r pct(lr_test$specificity)`% vs. `r pct(rf_test$specificity)`%). However, the accuracy difference is small and not statistically significant (McNemar p = `r sprintf("%.2f", mcnemar_result$p.value)`; DeLong test of the AUCs p = `r sprintf("%.2f", delong_result$p.value)`). The 10-fold cross-validation on all the data gives the same picture: mean accuracy `r pct(cv_summary$logistic_mean)`% for the logistic regression and `r pct(cv_summary$rf_mean)`% for the random forest, with the logistic regression ahead in `r cv_summary$logistic_better_folds` folds, the random forest ahead in `r cv_summary$rf_better_folds` and a tie in the rest (paired t-test p = `r sprintf("%.2f", cv_t$p.value)`).
 
-The two models also behave differently on the training data. The logistic regression's in-sample, cross-validated and test accuracies are almost the same, so it does not overfit. The random forest's in-sample accuracy is several points higher than its out-of-bag and test accuracies, so it fits some noise in the training data. Its extra flexibility (non-linear effects and interactions) did not lead to better predictions, which suggests that the demographic effects are mostly simple, additive differences between groups that the logistic regression already captures.
+KNN (k = `r best_k`) was correct for `r pct(knn_test$accuracy, 1)`% of the test respondents, with a test AUC of `r sprintf("%.3f", knn_test$auc)`. Its accuracy is not significantly different from the logistic regression's, either on the test data (McNemar p = `r sprintf("%.2f", mcnemar_knn$p.value)`) or in the 10-fold cross-validation on all the data (mean accuracy `r pct(cv_summary$knn_mean)`%, paired t-test p = `r sprintf("%.2f", cv_t_knn$p.value)`). Its AUC is slightly lower than the logistic regression's (`r sprintf("%.3f", knn_test$auc)` vs. `r sprintf("%.3f", lr_test$auc)`, DeLong p = `r sprintf("%.3f", delong_knn$p.value)`), so the logistic regression is a little better at ranking voters from most to least likely to vote Democratic. This is expected: KNN's predicted probability is the share of Democrats among about `r best_k` neighbors, many of whom are tied on every categorical characteristic, so its probabilities are coarser than the logistic regression's. KNN makes no assumption about the form of the relationship between the predictors and the vote, so its failure to beat the logistic regression is further evidence that the limit on accuracy comes from the demographic predictors, not from the model.
 
-We therefore prefer the **logistic regression**. It is at least as accurate as the random forest, it does not overfit, and it is much easier to interpret, because its odds ratios give the direction and size of every effect with a confidence interval and a p-value.
+The logistic regression and the random forest also behave differently on the training data. The logistic regression's in-sample, cross-validated and test accuracies are almost the same, so it does not overfit. The random forest's in-sample accuracy is several points higher than its out-of-bag and test accuracies, so it fits some noise in the training data. Its extra flexibility (non-linear effects and interactions) did not lead to better predictions, which suggests that the demographic effects are mostly simple, additive differences between groups that the logistic regression already captures.
 
-Both models agree on which characteristics matter most. Race and education are the two strongest determinants of vote choice in both models, followed by gender and social class, and age contributes almost nothing once the other characteristics are taken into account. The main limit of both models is the same: with demographics alone, roughly a third of voters are misclassified, and most of the errors are Republican voters predicted to be Democrats.
+We therefore prefer the **logistic regression**. It is at least as accurate as the random forest and KNN, it does not overfit, and it is much easier to interpret, because its odds ratios give the direction and size of every effect with a confidence interval and a p-value.
+
+The logistic regression and the random forest agree on which characteristics matter most. Race and education are the two strongest determinants of vote choice in both models, followed by gender and social class, and age contributes almost nothing once the other characteristics are taken into account. The main limit of all three models is the same: with demographics alone, roughly a third of voters are misclassified, and most of the errors are Republican voters predicted to be Democrats.
 
 ## Save results
 
 ```{r save}
-save(comparison, roc_logistic, roc_rf, mcnemar_result, delong_result, cv_folds, cv_summary, cv_t,
+save(comparison, roc_logistic, roc_rf, roc_knn, mcnemar_result, delong_result,
+     mcnemar_knn, delong_knn, cv_folds, cv_summary, cv_t, cv_t_knn,
      importance_compare, file = "51_modelComparison.RData")
 ```

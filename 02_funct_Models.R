@@ -13,7 +13,7 @@ demographic_vars <- c("age", "gender", "race", "education_level", "social_class"
 
 # Colors for the two models in comparison plots (different from the party
 # colors in 01_funct_Plots.R, so a model is never confused with a party).
-model_colors <- c("Logistic regression" = "#f47230", "Random forest" = "#6a4ce2")
+model_colors <- c("Logistic regression" = "#f47230", "Random forest" = "#6a4ce2", "KNN" = "#1b9e77")
 
 
 # make_model_data()
@@ -224,7 +224,7 @@ plot_model_accuracy <- function(comparison, baseline) {
     geom_hline(yintercept = baseline, linetype = "dashed", color = "grey40") +
     scale_fill_manual(values = model_colors) +
     scale_y_continuous(labels = scales::percent, limits = c(0, 0.8)) +
-    labs(title = "Accuracy of the Two Models (Demographics Only)",
+    labs(title = "Accuracy of the Models (Demographics Only)",
          subtitle = paste0("Dashed line = baseline of always predicting Democrat (",
                            round(100 * baseline, 1), "% of the test data)"),
          x = NULL, y = "Accuracy", fill = NULL) +
@@ -255,3 +255,46 @@ plot_roc <- function(roc_list, title = "ROC Curves on the Test Data") {
     theme_minimal() +
     theme(legend.position = "bottom", legend.direction = "vertical")
 }
+
+# K-nearest neighbors (KNN) helpers, used by 44_KNNModel.Rmd
+
+# make_knn_matrix()
+make_knn_matrix <- function(data, predictors, age_range) {
+  factor_vars <- setdiff(predictors, "age")
+  x <- model.matrix(
+    as.formula(paste("~", paste(factor_vars, collapse = " + "), "- 1")),
+    data = data,
+    contrasts.arg = lapply(data[factor_vars], contrasts, contrasts = FALSE)
+  )
+  if ("age" %in% predictors) {
+    x <- cbind(age_scaled = (data$age - age_range[1]) / (age_range[2] - age_range[1]), x)
+  }
+  x
+}
+
+# knn_prob()
+knn_prob <- function(train, newdata, k, predictors = demographic_vars) {
+  age_range <- range(train$age)
+  pred <- class::knn(make_knn_matrix(train, predictors, age_range),
+                     make_knn_matrix(newdata, predictors, age_range),
+                     cl = train$vote_pres, k = k, prob = TRUE)
+  win_share <- attr(pred, "prob") # share of neighbor votes for the predicted class
+  ifelse(pred == "Democrat", win_share, 1 - win_share)
+}
+
+# cv_knn_accuracy()
+cv_knn_accuracy <- function(data, k_grid, predictors = demographic_vars,
+                            n_folds = 10, seed = 107) {
+  set.seed(seed)
+  folds <- sample(rep(seq_len(n_folds), length.out = nrow(data)))
+  map_dfr(k_grid, function(k) {
+    fold_acc <- sapply(seq_len(n_folds), function(f) {
+      prob <- knn_prob(data[folds != f, ], data[folds == f, ], k, predictors)
+      mean(ifelse(prob >= 0.5, "Democrat", "Republican") == data$vote_pres[folds == f])
+    })
+    data.frame(k = k, cv_accuracy = mean(fold_acc), cv_se = sd(fold_acc) / sqrt(n_folds))
+  })
+}
+
+
+
