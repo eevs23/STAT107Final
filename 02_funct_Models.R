@@ -1,9 +1,10 @@
 # 02_funct_Models.R
 # Helper functions shared by the model files (40_LogisticRegressionModel.RMD,
-# 42_RandomForestModel.Rmd and 50_ModelComparison.Rmd), so that both models
-# use exactly the same data, the same train/test split and the same metrics.
+# 42_RandomForestModel.Rmd, 44_KNNModel.Rmd and 50_ModelComparison.Rmd), so
+# that all models use exactly the same data, the same train/test split and the
+# same metrics.
 #
-# Requires the packages loaded by 00_requirements.R (tidyverse, pROC).
+# Requires the packages loaded by 00_requirements.R (tidyverse, pROC, class).
 
 
 # Demographic predictors used by both models. Party identification is left
@@ -13,7 +14,8 @@ demographic_vars <- c("age", "gender", "race", "education_level", "social_class"
 
 # Colors for the two models in comparison plots (different from the party
 # colors in 01_funct_Plots.R, so a model is never confused with a party).
-model_colors <- c("Logistic regression" = "#f47230", "Random forest" = "#6a4ce2", "KNN" = "#1b9e77")
+model_colors <- c("Logistic regression" = "#f47230", "Random forest" = "#6a4ce2",
+                  "KNN" = "#1b9e77")
 
 
 # make_model_data()
@@ -104,7 +106,7 @@ confusion_table <- function(prob_dem, actual) {
 #   title    - plot title
 plot_confusion <- function(prob_dem, actual, title) {
   if (!is.list(prob_dem)) prob_dem <- list(Model = prob_dem)
-
+  
   cells <- map_dfr(names(prob_dem), function(m) {
     as.data.frame(confusion_table(prob_dem[[m]], actual)) %>%
       mutate(model = factor(m, levels = names(prob_dem)))
@@ -112,7 +114,7 @@ plot_confusion <- function(prob_dem, actual, title) {
     group_by(model, Actual) %>%
     mutate(pct = Freq / sum(Freq)) %>%
     ungroup()
-
+  
   p <- ggplot(cells, aes(x = Actual, y = Predicted, fill = pct)) +
     geom_tile(color = "white", linewidth = 1) +
     geom_text(aes(label = paste0(Freq, "\n(", sprintf("%.1f", 100 * pct), "%)"),
@@ -124,7 +126,7 @@ plot_confusion <- function(prob_dem, actual, title) {
     labs(title = title, x = "Actual vote", y = "Predicted vote",
          caption = "Percent = share of the actual group (column); the diagonal shows sensitivity and specificity.") +
     theme_minimal()
-
+  
   if (length(prob_dem) > 1) p <- p + facet_wrap(~ model)
   p
 }
@@ -213,7 +215,7 @@ plot_importance <- function(rf_importance) {
 
 
 # plot_model_accuracy()
-# Grouped bar chart of accuracy for both models on the training and test data,
+# Grouped bar chart of accuracy for all models on the training and test data,
 # with the baseline (always predict Democrat) as a dashed line.
 # Input: comparison - data frame with columns model, data, accuracy
 plot_model_accuracy <- function(comparison, baseline) {
@@ -243,7 +245,7 @@ plot_roc <- function(roc_list, title = "ROC Curves on the Test Data") {
                fpr = 1 - r$specificities, tpr = r$sensitivities)
   }) %>%
     arrange(model, fpr, tpr)
-
+  
   ggplot(roc_data, aes(x = fpr, y = tpr, color = model)) +
     geom_abline(linetype = "dashed", color = "grey60") +
     geom_step(linewidth = 0.8) +
@@ -256,9 +258,21 @@ plot_roc <- function(roc_list, title = "ROC Curves on the Test Data") {
     theme(legend.position = "bottom", legend.direction = "vertical")
 }
 
+
+# ---------------------------------------------------------------------------
 # K-nearest neighbors (KNN) helpers, used by 44_KNNModel.Rmd
+# ---------------------------------------------------------------------------
 
 # make_knn_matrix()
+# Turns the predictors into a numeric matrix for KNN, which uses Euclidean
+# distance. Categorical predictors are one-hot encoded (one 0/1 column per
+# category) and age is min-max scaled to [0, 1] using the TRAINING data's
+# min and max, so age does not dominate the distance and no test data leak in.
+# Inputs:
+#   data       - data frame with the predictor columns (no missing values)
+#   predictors - character vector of predictor names
+#   age_range  - c(min, max) of age in the training data
+# Output: numeric matrix with one row per respondent
 make_knn_matrix <- function(data, predictors, age_range) {
   factor_vars <- setdiff(predictors, "age")
   x <- model.matrix(
@@ -272,7 +286,18 @@ make_knn_matrix <- function(data, predictors, age_range) {
   x
 }
 
+
 # knn_prob()
+# Fits KNN on `train` and returns the predicted probability of a Democratic
+# vote for `newdata`: the share of the k nearest training respondents who
+# voted Democratic. It has the same form as the fit_predict functions used by
+# cv_probabilities(), so KNN can be cross-validated the same way as the other
+# models.
+# Inputs:
+#   train, newdata - data frames with vote_pres and the predictors
+#   k              - number of neighbors
+#   predictors     - predictor names (default: the five demographics)
+# Output: numeric vector of P(Democrat), one per row of newdata
 knn_prob <- function(train, newdata, k, predictors = demographic_vars) {
   age_range <- range(train$age)
   pred <- class::knn(make_knn_matrix(train, predictors, age_range),
@@ -282,7 +307,18 @@ knn_prob <- function(train, newdata, k, predictors = demographic_vars) {
   ifelse(pred == "Democrat", win_share, 1 - win_share)
 }
 
+
 # cv_knn_accuracy()
+# Chooses k by 10-fold cross-validation on the training data: for each k,
+# every fold is predicted by KNN fit on the other folds, and the accuracy is
+# averaged over folds. The test data are not used.
+# Inputs:
+#   data       - training data
+#   k_grid     - values of k to try (odd values avoid tied votes)
+#   predictors - predictor names
+#   n_folds, seed - number of folds and random seed
+# Output: data frame with columns k, cv_accuracy and cv_se (standard error
+#         across folds)
 cv_knn_accuracy <- function(data, k_grid, predictors = demographic_vars,
                             n_folds = 10, seed = 107) {
   set.seed(seed)
@@ -297,4 +333,23 @@ cv_knn_accuracy <- function(data, k_grid, predictors = demographic_vars,
 }
 
 
-
+# gvif_table()
+# Generalized variance inflation factors (GVIF) for the terms of a fitted
+# model, to check for multicollinearity. For a factor with several dummy
+# columns, GVIF^(1/(2*df)) is comparable to the square root of an ordinary VIF;
+# values near 1 mean a predictor is almost unrelated to the others, and values
+# above about 2.2 (VIF above 5) are usually seen as a problem.
+# Input:  model - a fitted glm (or lm)
+# Output: data frame with columns term, df, GVIF and adj_GVIF
+gvif_table <- function(model) {
+  X <- model.matrix(model)
+  assign <- attr(X, "assign")[-1]
+  R <- cor(X[, -1])
+  terms_used <- attr(terms(model), "term.labels")
+  map_dfr(seq_along(terms_used), function(j) {
+    cols <- assign == j
+    gvif <- det(R[cols, cols, drop = FALSE]) * det(R[!cols, !cols, drop = FALSE]) / det(R)
+    data.frame(term = terms_used[j], df = sum(cols), GVIF = gvif,
+               adj_GVIF = gvif^(1 / (2 * sum(cols))))
+  })
+}

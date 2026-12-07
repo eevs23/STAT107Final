@@ -10,24 +10,22 @@ output:
     df_print: paged
 fontsize: 11pt
 geometry: margin=1in
-abstract: "For this project we used the 2024 American National Election Studies (ANES)
-  survey to look at which demographic traits are linked to voting Democratic or Republican
-  in the 2024 presidential election. After cleaning the data, we kept the 3,603 people
-  who said they voted for one of the two major-party candidates and looked at their
-  age, gender, race and ethnicity, education, social class and party identification.
-  Vote choice was significantly different across every one of these. Party identification
-  basically matched the vote, so we left it out of our main models. We then tried
-  to predict each person's vote from the five demographic traits using a logistic
-  regression and a random forest, with a training set and a test set. Both models
-  did better than just guessing the bigger group every time (which is right 57.4%
-  of the time on the test data), but not by a lot. The logistic regression got 63.6%
-  of the test set right and the random forest got 62.9%, and that difference was
-  not statistically significant. Both models said race and education matter the
-  most, then gender and social class, while age barely matters once you account for
-  everything else. We picked the logistic regression as the better model because
-  it was just as accurate, did not overfit, and is easier to explain. Since the sample
-  is unweighted and the data are observational, these results show associations,
-  not causes.\n"
+abstract: "We used the 2024 American National Election Studies (ANES) survey to see
+  which traits are linked to voting Democratic or Republican for president. After
+  cleaning, we kept the 3,603 people who voted for one of the two major-party candidates
+  and compared vote choice across age, gender, race and ethnicity, education, social
+  class and party identification. Vote choice differed significantly across every
+  trait. Party identification almost matched the vote, so we left it out of our main
+  models and predicted each person's vote from the five demographic traits with a
+  logistic regression, a random forest and k-nearest neighbors (KNN), using a training
+  set and a test set. All three models beat guessing the bigger group (57.4% of the
+  test set), but not by much: the logistic regression got 63.6% right, the random
+  forest 62.9% and KNN 63.9%, and the differences in accuracy were not significant.
+  Race and education mattered most, then gender and social class, while age barely
+  mattered once the other traits were accounted for. We picked the logistic regression
+  because it was as accurate as the others, did not overfit and is easiest to interpret.
+  The sample is unweighted and observational, so these results are associations, not
+  causes.\n"
 ---
 
 ```{r setup, include=FALSE}
@@ -39,235 +37,113 @@ source("02_funct_Models.R")
 load("22_processedElectionData.RData")
 load("41_logisticModel.RData")    # saved by 40_LogisticRegressionModel.RMD
 load("43_randomForestModel.RData") # saved by 42_RandomForestModel.Rmd
+load("45_knnModel.RData")         # saved by 44_KNNModel.Rmd
 load("51_modelComparison.RData")  # saved by 50_ModelComparison.Rmd
 
 pct <- function(x, d = 1) round(100 * x, d)
 lr_test <- comparison %>% filter(model == "Logistic regression", data == "Test")
 rf_test <- comparison %>% filter(model == "Random forest", data == "Test")
+knn_test <- comparison %>% filter(model == "KNN", data == "Test")
 ```
 
 # Introduction
 
-After every presidential election, people want to know who voted for which candidate. Political scientists, journalists and campaigns all try to figure out which groups of voters went which way. For our project, we looked at this for the 2024 U.S. presidential election. We wanted to see which traits of a voter (age, gender, race and ethnicity, education, self-reported social class and party identification) are connected to voting for the Democratic candidate instead of the Republican one, and how well those traits can predict how someone voted.
+After every presidential election, political scientists, journalists and campaigns try to figure out which groups of voters went which way. For our project, we looked at this for the 2024 U.S. presidential election. We wanted to see which traits of a voter (age, gender, race and ethnicity, education, self-reported social class and party identification) are connected to voting for the Democratic candidate instead of the Republican one, and how well those traits can predict how someone voted.
 
-We had two main goals. The first was to test whether vote choice is different across each trait, for example whether college graduates voted differently from people without a degree, or whether older voters voted differently from younger ones. The second was to build models that predict someone's vote from their traits and see how accurate they are. This tells us which differences between voters are big and which are small, and how much of someone's vote you can actually explain with demographics. We also compared models with and without party identification, because party ID is so close to the vote itself that it can hide everything else.
-
-In this report, we go over the data and how we cleaned it, show plots and tests for each trait, and then build and compare two models (a logistic regression and a random forest) to see which traits matter most and which model predicts better.
+We had two goals. The first was to **test hypotheses**: is vote choice different across each trait, for example between college graduates and people without a degree? The second was to **train models** that predict someone's vote from their traits and measure how accurate they are. Together these show which differences between voters are big and which are small, and how much of a person's vote demographics alone can explain, which is useful for students of elections and for anyone who reads polls broken down by group. We also compared models with and without party identification, because party ID is so close to the vote itself that it can hide everything else.
 
 # Executive Summary
 
-- Of the `r format(nrow(anes_processed), big.mark = ",")` people who voted for a Democratic or Republican presidential candidate, 55.9% voted Democratic and 44.1% voted Republican, so the two groups are fairly balanced.
-- Party identification almost perfectly matches the vote: 97.7% of Democrats voted Democratic and 93.5% of Republicans voted Republican. Because of this, we left it out of our main models and only used it as a comparison.
-- Out of the demographic traits, race, education and gender had the biggest differences. For example, 92.3% of Black respondents voted Democratic, 65.8% of people with a bachelor's degree or higher voted Democratic (compared with 39.7% to 47.9% in the other education groups), and 60.7% of women voted Democratic compared with 49.8% of men. All three were statistically significant (p < .001).
-- Social class doesn't follow a straight line. Working-class respondents were the only group where most people voted Republican (51.3%), and upper-class respondents were the most Democratic (76.2%). The age gap was small: Republican voters were only about 1.3 years older on average, though 18 to 29 year olds were more Democratic (64.1%) than people 60 and older (54.6%).
-- Using only demographics (no party ID), the logistic regression correctly predicted `r pct(lr_test$accuracy)`% of the test set and the random forest got `r pct(rf_test$accuracy)`%, compared with `r pct(baseline_accuracy)`% from just guessing Democrat every time. Both models were much better at spotting Democratic voters than Republican voters.
-- Both models agreed that **race and education matter the most**, then gender and social class. Age barely mattered once the other traits were taken into account.
-- The two models were about equally accurate (the difference was not statistically significant). We picked the logistic regression because it didn't overfit and its odds ratios are easy to explain. When we added party ID back in, the logistic regression's test accuracy jumped to `r pct(party_metrics$accuracy)`%.
+- Of the `r format(nrow(anes_processed), big.mark = ",")` people who voted for a major-party presidential candidate, 55.9% voted Democratic. Party identification almost matched the vote (97.7% of Democrats and 93.5% of Republicans voted for their party), so we left it out of our main models.
+- Race, education and gender showed the biggest differences: 92.3% of Black respondents, 65.8% of people with a bachelor's degree and 60.7% of women voted Democratic (vs. 51.2% of White respondents, 39.7% to 47.9% of the other education groups and 49.8% of men).
+- Using demographics only, the logistic regression predicted `r pct(lr_test$accuracy)`% of the test set correctly, the random forest `r pct(rf_test$accuracy)`% and KNN `r pct(knn_test$accuracy)`%, compared with `r pct(baseline_accuracy)`% from always guessing Democrat. All three found Democratic voters much more easily than Republican voters.
+- The models agreed that **race and education matter the most**, then gender and social class. Age barely mattered once the other traits were taken into account, and working-class voters leaned Republican even after controlling for education.
+- The three models were about equally accurate, so we picked the logistic regression because it is the easiest to interpret. Adding party ID raised its test accuracy to `r pct(party_metrics$accuracy)`%.
 
 # Data
 
-## Source and variables
+The data come from the ANES 2024 Time Series Study (https://electionstudies.org/), a survey of U.S. adults before and after the 2024 election. It is an observational survey, not an experiment or a simulation, so all our results are associations. The raw file `anes.csv` has hundreds of survey questions; we kept ten. The final data set, `anes_processed`, has `r format(nrow(anes_processed), big.mark = ",")` respondents and `r ncol(anes_processed)` variables.
 
-Our data come from the American National Election Studies (ANES) 2024 Time Series Study (https://electionstudies.org/), which surveyed U.S. adults before and after the 2024 election. Since this is a survey and not an experiment, all of our results show associations, not cause and effect. The raw file `anes.csv` has a huge number of survey questions. In `11_DataCleaning.Rmd` we kept ten of them and gave them readable names, and in `21_DataProcessing.Rmd` we put the categories in order and added an age group variable. Our final data set, `anes_processed`, has `r format(nrow(anes_processed), big.mark = ",")` respondents and `r ncol(anes_processed)` variables, shown below.
+| Variable | Role | Values after cleaning |
+|:----------------|:-----------|:---------------------------------------------|
+| `vote_pres` | Outcome | Democrat, Republican |
+| `age`, `age_group` | Predictor | 18 to 80 (80+ recorded as 80); 18-29, 30-44, 45-59, 60+ |
+| `gender` | Predictor | Man, Woman, Nonbinary, Other |
+| `race` | Predictor | White, Black, Hispanic, Asian, Middle Eastern/North African, Multiracial/Other |
+| `education_level` | Predictor | Less than HS, High School/GED, College/Associate, Bachelors or Higher |
+| `social_class` | Predictor | Lower, Working, Middle, Upper Class (self-reported) |
+| `party_id` | Predictor | Democrat, Independent/None, Republican, Other |
+| `vote_house` | Not used | U.S. House vote (Democrat, Republican, Other) |
 
-| Variable | Role | Description | Values after cleaning |
-|:-------------------|:---------|:----------------------------|:-------------------------------------|
-| `vote_pres` | Outcome | Presidential vote in 2024 | Democrat, Republican |
-| `vote_house` | Secondary outcome | U.S. House vote in 2024 | Democrat, Republican, Other |
-| `age` | Predictor | Age in years | 18 to 80 (ages 80 and older appear to be recorded as 80) |
-| `age_group` | Predictor | Age group, created from `age` | 18-29, 30-44, 45-59, 60+ |
-| `gender` | Predictor | Gender | Man, Woman, Nonbinary, Other |
-| `race` | Predictor | Race and ethnicity | White, Black, Hispanic, Asian, Middle Eastern/North African, Multiracial/Other |
-| `education_level` | Predictor | Highest level of education | Less than HS, High School/GED, College/Associate, Bachelors or Higher |
-| `social_class` | Predictor | Self-reported social class | Lower Class, Working Class, Middle Class, Upper Class |
-| `party_id` | Predictor | Party identification | Democrat, Republican, Independent/None, Other |
-
-## Cleaning steps
-
-Here's what we did to clean the data in `11_DataCleaning.Rmd`:
-
-1. Picked the ten survey questions we needed and renamed them so they're easier to read.
-2. Kept only people who said they voted for the Democratic or Republican candidate for president. This dropped non-voters, third-party voters and people with missing answers, and it made our outcome a yes/no (Democrat/Republican) variable.
-3. Changed the number codes into labeled categories for House vote, gender, social class, education and party ID. For House vote, gender and party ID, any code that didn't fit a named category went into "Other."
-4. Combined the ANES race summary question with the Middle Eastern/North African question into one race and ethnicity variable with six groups (anyone who said they were Middle Eastern/North African was put in that group), and set negative age codes (people who refused to answer) to missing.
-5. Turned education and race into factors with a set order, and saved the cleaned data as `12_cleanedElectionData.RData`.
-6. In 21_DataProcessing.Rmd, put social class, gender and party ID in a set order, made the age group variable, and saved the processed data as 22_processedElectionData.RData.
-
-## Missing values
-
-Only a few variables have missing values after cleaning (shown below).
-
-```{r missing}
-missing_counts <- colSums(is.na(anes_processed))
-kable(data.frame(Variable = names(missing_counts), Missing = as.integer(missing_counts)))
-```
+**Cleaning steps.** In `11_DataCleaning.Rmd` we (1) kept the ten survey questions we needed and renamed them; (2) kept only people who reported voting for the Democratic or Republican presidential candidate, which removed non-voters, third-party voters and missing answers; (3) turned the number codes into labeled categories, putting codes that didn't fit a named category into "Other"; (4) combined the ANES race summary with the Middle Eastern/North African question into one six-group race variable; and (5) set refused ages to missing. In `21_DataProcessing.Rmd` we put the categories in a fixed order and created the age groups.
 
 ```{r missing-rows, include = FALSE}
 n_missing_rows <- sum(!complete.cases(anes_processed[, demographic_vars]))
 ```
 
-Most of the missing values are in age (`age_group` is missing whenever `age` is, so those are the same people counted twice). In total, `r n_missing_rows` respondents (`r pct(n_missing_rows / nrow(anes_processed))`%) are missing at least one of the five demographic traits. For the single-variable plots and tests, we only left someone out of the plot for the trait they were missing. For the models, we used the `r format(nrow(train_data) + nrow(test_data), big.mark = ",")` people who had no missing values. We chose to drop missing values instead of filling them in with the average or median, because that would make the data look more certain than it really is and could throw off the relationships we're trying to measure. We wanted to keep the data as accurate as possible. Since we only dropped a small share of people, this shouldn't change our results much.
-
+**Missing values.** Only age (156), education (50), social class (35) and race (29) have missing values. In total, `r n_missing_rows` respondents (`r pct(n_missing_rows / nrow(anes_processed))`%) are missing at least one demographic trait. The single-trait plots and tests leave someone out only for the trait they are missing, and the models use the `r format(nrow(train_data) + nrow(test_data), big.mark = ",")` complete cases. We dropped missing values instead of filling them in with the mean or median, because imputed values would make the data look more certain than they are and could distort the relationships we want to measure.
 
 # Visualization
 
-Every plot below shows the share of people in each group who voted Democratic (blue) and Republican (red). The number of people in each group is printed under its label, since percentages for small groups are less reliable. The plots and tests come from the helper functions in `01_funct_Plots.R`, and the full set of plots, tables and tests is in `31_DataVisualization.Rmd`. The table below shows the chi-square test of independence between each trait and the presidential vote.
+The figure below shows the share of each group that voted Democratic (blue) and Republican (red), with the group size next to each label. The table gives the chi-square test of independence between each trait and the vote. The full set of plots and tests is in `31_DataVisulization.Rmd`.
 
 ```{r tests}
-test_vars <- c("social_class", "race", "gender", "education_level", "party_id")
+test_vars <- c("party_id", "race", "education_level", "gender", "social_class", "age_group")
 test_results <- lapply(test_vars, function(v) test_vote_association(anes_processed, v))
 kable(data.frame(
-  Variable = test_vars,
+  Trait = c("Party ID", "Race / ethnicity", "Education", "Gender", "Social class", "Age group"),
   ChiSquare = round(sapply(test_results, function(r) unname(r$statistic)), 1),
   df = sapply(test_results, function(r) unname(r$parameter)),
   p_value = format.pval(sapply(test_results, function(r) r$p.value), digits = 2, eps = 0.001)
-))
+), caption = "Chi-square tests of independence between each trait and the presidential vote")
 ```
 
-## Party identification
-
-```{r party}
-plot_vote_share(anes_processed, "party_id",
-                "2024 Presidential Vote by Party Identification", "Party Identification")
+```{r vote-share-grid, fig.height = 4.1}
+plot_vote_share_grid(anes_processed,
+                     c("Party identification" = "party_id", "Race / ethnicity" = "race",
+                       "Education" = "education_level", "Gender" = "gender",
+                       "Social class" = "social_class", "Age group" = "age_group"),
+                     "2024 Presidential Vote by Each Characteristic")
 ```
 
-Party ID is very strongly tied to how people voted. Almost every Democrat (97.7%) and Republican (93.5%) voted for their own party's candidate, and Independents split 56.8% Democratic and 43.2% Republican. Only 111 people voted against their own party. Because the link is this strong, we decided to keep party ID separate from the demographic traits in our models.
+Every trait is significantly related to the vote. **Party ID** is by far the strongest: only 111 people voted against their party, and Independents split 56.8% to 43.2%. **Race** is the strongest demographic: Black respondents voted 92.3% Democratic, Hispanic, Asian and Middle Eastern/North African respondents leaned Democratic, and White respondents were almost evenly split. For **education**, only people with a bachelor's degree had a clear Democratic majority, so the main split is college graduates versus everyone else. **Women** were 11 points more Democratic than men, and the gap stays significant when we test only men and women (the Nonbinary and Other groups are too small to read on their own). **Social class** is not a straight line: working-class respondents were the only group with a Republican majority (51.3%), while upper-class respondents were the most Democratic (76.2%). **Age** has the weakest link. Republican voters were only 1.3 years older on average (Welch $t(3290.9) = -2.21$, $p = .027$), and the Democratic share falls gently from 64.1% (18-29) to 54.6% (60+).
 
-## Race and ethnicity
-
-```{r race}
-plot_vote_share(anes_processed, "race",
-                "2024 Presidential Vote by Race and Ethnicity", "Race / Ethnicity")
-```
-
-Black respondents voted overwhelmingly Democratic (92.3%). Hispanic, Asian and Middle Eastern/North African respondents leaned Democratic (64.8%, 65.4% and 62.7%), and White respondents were almost evenly split (51.2% Democratic). These differences are big and statistically significant. The Asian, Middle Eastern/North African and Multiracial/Other groups are small (107, 67 and 125 people), so their percentages are less certain.
-
-## Education
-
-```{r education}
-plot_vote_share(anes_processed, "education_level",
-                "2024 Presidential Vote by Education Level", "Education Level")
-```
-
-People with a bachelor's degree or higher were the only education group with a clear Democratic majority (65.8%). Every other group was between 39.7% and 47.9% Democratic. It isn't a smooth trend, since the lowest Democratic share is actually in the high school/GED group, but the less-than-high-school group is small (107 people). The main split is between college graduates and everyone else.
-
-## Gender
-
-```{r gender}
-plot_vote_share(anes_processed, "gender",
-                "2024 Presidential Vote by Gender", "Gender")
-```
-
-Women were more likely to vote Democratic than men (60.7% vs. 49.8%), and this gap is still statistically significant when we only test men and women. The Nonbinary (28 people) and Other (26 people) groups are too small to say much about on their own, and "Other" includes every answer that wasn't coded as man, woman or nonbinary.
-
-## Social class
-
-```{r class}
-plot_vote_share(anes_processed, "social_class",
-                "2024 Presidential Vote by Social Class", "Self-Reported Social Class")
-```
-
-Social class doesn't follow a steady pattern. The Republican share goes up from the lower class (43.9%) to the working class (51.3%), which is the only group with a Republican majority, and then goes down for the middle class (41.8%) and the upper class (23.8%). Social class is self-reported and is related to education, so from this plot alone we can't tell how much of the pattern is really about education.
-
-## Age
-
-```{r age}
-plot_vote_share(anes_processed, "age_group",
-                "2024 Presidential Vote by Age Group", "Age Group")
-```
-
-Age has the weakest relationship of all the traits we looked at. Republican voters were a little older on average than Democratic voters (56.1 vs. 54.9 years). A Welch two-sample t-test found that this 1.3-year gap is statistically significant, $t(3290.9) = -2.21$, $p = .027$, but the two age distributions overlap a lot. When we group age, the Democratic share is highest for 18 to 29 year olds (64.1%) and drops a little with each older group (57.6%, 55.8% and 54.6%), $\chi^2(3) \approx 8.8$, $p = .032$.
-
-## Combinations of characteristics
-
-The plots above only look at one trait at a time. The heat maps below show the Democratic share for combinations of two traits. Blue cells mean most people voted Democratic and red cells mean most voted Republican. Cells with fewer than 20 people are gray because their percentages aren't reliable.
-
-```{r heatmap-race-education, fig.height = 3.8}
+```{r heatmap-race-education, fig.height = 2.7}
 plot_vote_heatmap(anes_processed, "education_level", "race",
                   "Democratic Share by Race and Education", "Education Level", "Race / Ethnicity")
 ```
 
-Education makes the biggest difference for White respondents. Their Democratic share goes from 24% (less than high school) and 30% (high school/GED) all the way up to 63% for those with a bachelor's degree. Black respondents voted strongly Democratic at every education level shown (88% to 98%), so education doesn't change their vote nearly as much. This suggests that how much education matters depends partly on race.
-
-```{r heatmap-gender-age, fig.height = 2.8}
-plot_vote_heatmap(filter(anes_processed, gender %in% c("Man", "Woman")),
-                  "age_group", "gender",
-                  "Democratic Share by Gender and Age Group", "Age Group", "Gender")
-```
-
-Women voted more Democratic than men in every age group, by 7 to 14 percentage points. Women aged 18 to 29 were the most Democratic group (69%). Men were close to a 50/50 split at every age (48% to 55%), and men 60 and older were the only group where Republicans had a slight majority.
-
-## Presidential vote and House vote
-
-```{r house-vote, fig.height = 3}
-two_party_house <- anes_processed %>% filter(vote_house %in% c("Democrat", "Republican"))
-split_ticket <- two_party_house %>% filter(vote_house != as.character(vote_pres))
-
-anes_processed %>%
-  mutate(vote_house = factor(vote_house, levels = c("Democrat", "Republican", "Other"),
-                             labels = c("Democrat", "Republican", "Other / no House vote"))) %>%
-  ggplot(aes(x = vote_pres, fill = vote_house)) +
-  geom_bar(position = "fill", width = 0.6) +
-  scale_y_continuous(labels = scales::percent) +
-  scale_fill_manual(values = c("Democrat" = "#2166AC", "Republican" = "#B2182B",
-                               "Other / no House vote" = "grey75")) +
-  labs(title = "U.S. House Vote by 2024 Presidential Vote",
-       x = "Presidential Vote", y = "Share of Respondents", fill = "House Vote") +
-  theme_minimal()
-```
-
-Almost everyone voted for the same party for president and for the House. Out of the `r format(nrow(two_party_house), big.mark = ",")` people who reported a Democratic or Republican House vote, only `r nrow(split_ticket)` (`r pct(nrow(split_ticket) / nrow(two_party_house))`%) split their ticket. The gray group is mostly people who weren't asked the House question (for example, because they didn't vote in that race), not third-party voters.
-
-## What the visualizations suggest
-
-Overall, the plots show that vote choice is very closely tied to party ID, strongly tied to race, education and gender, and only weakly tied to age. They also show that some of the traits are related to each other (like education and social class, or race and education). So from single-variable plots, we can't tell which differences still hold up once the other traits are taken into account. That's why we built the models in the next section.
+Some traits are related to each other. Education changes the vote most for White respondents (from 24% Democratic without a high school diploma to 63% with a bachelor's degree), while Black respondents were 88% to 98% Democratic at every education level shown. Because traits like race, education and social class overlap, one-trait plots can't tell us which differences still hold when the others are held constant. That is why we built multivariable models.
 
 # Analysis
 
 ## Methods
 
-**What the models predict.** Both models predict the presidential vote (Democrat = 1, Republican = 0) using the five demographic traits: age (in years), gender, race and ethnicity, education and social class. We left party ID out of the main models because it almost matches the vote and would hide the effect of the demographic traits. Section 5.6 shows what happens when we add it back in.
+All three models predict the presidential vote (Democrat = 1, Republican = 0) from the five demographic traits, using the same random 80/20 split (seed 107) of the `r format(nrow(train_data) + nrow(test_data), big.mark = ",")` complete cases: `r format(nrow(train_data), big.mark = ",")` people to train and `r nrow(test_data)` to test. The baseline is always guessing Democrat, which is right `r pct(baseline_accuracy)`% of the time on the test set.
 
-**Training and test data.** The models use the `r format(nrow(train_data) + nrow(test_data), big.mark = ",")` people with no missing values. We randomly split them (seed 107) into a training set of `r format(nrow(train_data), big.mark = ",")` people (80%), which we used to fit the models, and a test set of `r nrow(test_data)` people (20%), which we only used to check accuracy at the end. Both models use the exact same split.
+- **Logistic regression** models the log-odds of a Democratic vote as a linear combination of the traits. Odds ratios give the direction and size of each effect, and likelihood ratio tests (dropping one trait at a time) rank the traits.
+- **Random forest** averages 500 classification trees, each grown on a bootstrap sample. It can capture interactions such as race by education and measures each trait's importance. We chose `mtry` = `r best_mtry` with the out-of-bag (OOB) accuracy.
+- **K-nearest neighbors (KNN)** predicts a person's vote from the votes of the k most similar people in the training set and assumes nothing about the form of the relationship. We one-hot encoded the categorical traits and scaled age to [0, 1] so no trait dominates the distance, and chose k = `r best_k` by 10-fold cross-validation.
 
-**Model 1: logistic regression.** Logistic regression models the log-odds of voting Democratic as a linear combination of the predictors. The odds ratios tell us which direction each trait pushes the vote and by how much. To rank the traits, we used likelihood ratio tests, which drop one trait at a time and check how much worse the model gets.
-
-**Model 2: random forest.** A random forest builds 500 classification trees, each on a random bootstrap sample of the training data, and then predicts whatever vote most of the trees pick. We went with a random forest instead of k-nearest neighbors for two reasons. First, four of our five predictors are categories, and KNN needs a "distance" between people, which doesn't really make sense for things like race or education. Second, a random forest tells us how important each trait is, which is the main question of our project. It can also pick up interactions, like the race and education pattern in Section 4.7. We chose the number of predictors tried at each split (`mtry`) using the out-of-bag (OOB) accuracy on the training data, which gave `mtry` = `r best_mtry`.
-
-**How we evaluated the models.** For each model we looked at three accuracies: on the training data itself (in-sample), an honest estimate from the training data (10-fold cross-validation for the logistic regression and OOB for the random forest, where each person is predicted by a model that didn't see them), and on the test data. We also looked at sensitivity (how many Democratic voters it got right), specificity (how many Republican voters it got right) and the area under the ROC curve (AUC), all using a 0.5 cutoff. Our baseline is just guessing Democrat for everyone, which is right `r pct(baseline_accuracy)`% of the time on the test data. The full output is in `40_LogisticRegressionModel.RMD`, `42_RandomForestModel.Rmd` and `50_ModelComparison.Rmd`.
+For each model we report the accuracy on the training data, an honest training estimate (10-fold cross-validation, or OOB for the random forest), and the test accuracy, plus sensitivity (Democrats predicted correctly), specificity (Republicans predicted correctly) and the area under the ROC curve (AUC). The full output is in `40_LogisticRegressionModel.RMD`, `42_RandomForestModel.Rmd`, `44_KNNModel.Rmd` and `50_ModelComparison.Rmd`.
 
 ## Logistic regression results
 
-```{r or-plot, fig.height = 4.8}
+```{r or-plot, fig.height = 3.5}
 plot_odds_ratios(or_table, "Odds Ratios for a Democratic Vote (Logistic Regression)")
 ```
 
-Holding the other traits constant, Black respondents had `r round(or_table$OR[or_table$term == "raceBlack"], 1)` times the odds of voting Democratic compared with White respondents, and Hispanic respondents had `r round(or_table$OR[or_table$term == "raceHispanic"], 2)` times the odds. People with a bachelor's degree or higher had `r round(or_table$OR[or_table$term == "education_levelBachelors or Higher"], 2)` times the odds of people with less than a high school education, and women had `r round(or_table$OR[or_table$term == "genderWoman"], 2)` times the odds of men. Working-class respondents had `r round(100 * (1 - or_table$OR[or_table$term == "social_classWorking Class"]))`% lower odds of voting Democratic than lower-class respondents (OR = `r round(or_table$OR[or_table$term == "social_classWorking Class"], 2)`), even after controlling for education. The Nonbinary odds ratio is really large but also really uncertain, since there are only `r sum(train_data$gender == "Nonbinary")` nonbinary people in the training data. Age had almost no effect and wasn't significant (OR = `r round(or_table$OR[or_table$term == "age"], 3)` per year).
+Holding the other traits constant, Black respondents had `r round(or_table$OR[or_table$term == "raceBlack"], 1)` times the odds of voting Democratic of White respondents, and Hispanic respondents `r round(or_table$OR[or_table$term == "raceHispanic"], 2)` times. People with a bachelor's degree had `r round(or_table$OR[or_table$term == "education_levelBachelors or Higher"], 2)` times the odds of people without a high school diploma, and women `r round(or_table$OR[or_table$term == "genderWoman"], 2)` times the odds of men. Working-class respondents had `r round(100 * (1 - or_table$OR[or_table$term == "social_classWorking Class"]))`% lower odds than lower-class respondents (OR = `r round(or_table$OR[or_table$term == "social_classWorking Class"], 2)`), even after controlling for education. Age had no significant effect (OR = `r round(or_table$OR[or_table$term == "age"], 3)` per year). By likelihood ratio test, race mattered most (LR = `r lrt_table$LRT[lrt_table$variable == "race"]`), then education (`r lrt_table$LRT[lrt_table$variable == "education_level"]`), gender (`r lrt_table$LRT[lrt_table$variable == "gender"]`) and social class (`r lrt_table$LRT[lrt_table$variable == "social_class"]`), all p < .001, while age was not significant (p = `r round(lrt_table$p_value[lrt_table$variable == "age"], 2)`).
 
-```{r lrt-table}
-kable(lrt_table %>%
-        mutate(variable = var_labels[variable],
-               p_value = format.pval(p_value, digits = 2, eps = 0.001)),
-      col.names = c("Characteristic", "df", "LR statistic", "p-value"),
-      caption = "Likelihood ratio tests: how much worse the logistic regression fits when each trait is dropped")
+```{r assumptions, include = FALSE}
+gvif <- gvif_table(model_demographics)
+age_spline <- update(model_demographics, . ~ . - age + splines::ns(age, 3))
+age_lrt <- anova(model_demographics, age_spline, test = "Chisq")
+cooks <- cooks.distance(model_demographics)
+nb <- table(train_data$vote_pres[train_data$gender == "Nonbinary"])
 ```
 
-Based on the likelihood ratio tests, race matters the most, followed by education, gender and social class (all p < .001). Age is not significant (p = `r round(lrt_table$p_value[lrt_table$variable == "age"], 2)`).
-
-```{r predicted-prob, fig.height = 4}
-plot_predicted_prob(typical, paste0("Typical respondent: woman, age ", median(train_data$age),
-                                    ", middle class (shaded band = 95% CI)"))
-```
-
-Predicted probabilities are an easier way to read the odds ratios. For a typical respondent, the chance of voting Democratic goes up with education in every race group, and it's much higher for Black respondents than for any other group at every education level. For example, a White woman of median age with a bachelor's degree has a predicted `r pct(typical$prob[typical$race == "White" & typical$education_level == "Bachelors or Higher"], 0)`% chance of voting Democratic, compared with `r pct(typical$prob[typical$race == "White" & typical$education_level == "High School/GED"], 0)`% for the same woman with only a high school education.
-
-## Random forest results
-
-```{r importance-plot, fig.height = 2.6}
-plot_importance(rf_importance)
-```
-
-Permutation importance measures how much the random forest's OOB accuracy drops when we randomly shuffle one trait. Education and race were by far the most important and almost tied, followed by gender and social class. Age had an importance of about `r round(rf_importance$MeanDecreaseAccuracy[rf_importance$variable == "age"], 1)`, meaning that shuffling it doesn't hurt the predictions at all. The partial dependence plots in `42_RandomForestModel.Rmd` point the same way as the logistic regression: Black respondents have the highest predicted chance of voting Democratic, there's a big jump with a bachelor's degree, women are higher than men, and there's a dip for the working class.
+**Model assumptions and outliers.** (1) *Independence:* each respondent answered once, so observations are independent, although the unweighted sample does not represent all U.S. voters. (2) *Multicollinearity:* the adjusted generalized VIFs range from `r sprintf("%.2f", min(gvif$adj_GVIF))` to `r sprintf("%.2f", max(gvif$adj_GVIF))`, far below the usual concern level of about 2.2, so the traits are not too closely related to estimate separately. (3) *Linearity of age in the log-odds:* replacing age with a 3-degree-of-freedom spline did not improve the fit significantly (LR test p = `r sprintf("%.3f", age_lrt[["Pr(>Chi)"]][2])`), so a linear age term is adequate. (4) *Outliers and influential points:* the largest Cook's distance is `r sprintf("%.3f", max(cooks))`, far below 1, so no single respondent drives the results; age is top-coded at 80, which mainly affects the oldest group. (5) *Separation:* `r nb["Democrat"]` of the `r sum(nb)` nonbinary respondents in the training data voted Democratic, which makes the Nonbinary odds ratio huge and its confidence interval extremely wide, so we do not interpret it.
 
 ## Model comparison
 
@@ -278,27 +154,18 @@ kable(comparison %>%
                   Sensitivity = sprintf("%.1f%%", 100 * sensitivity),
                   Specificity = sprintf("%.1f%%", 100 * specificity),
                   AUC = sprintf("%.3f", auc)),
-      caption = "How the two models did on the training and test data (0.5 cutoff). CV = 10-fold cross-validation (logistic regression); OOB = out-of-bag (random forest).")
+      caption = "Model performance (0.5 cutoff). CV = 10-fold cross-validation (logistic regression and KNN); OOB = out-of-bag (random forest).")
 ```
 
-```{r accuracy-plot, fig.height = 3.3}
-plot_model_accuracy(comparison, baseline_accuracy)
+```{r roc, fig.width = 4.2, fig.height = 3.1}
+plot_roc(list("Logistic regression" = roc_logistic, "Random forest" = roc_rf, "KNN" = roc_knn))
 ```
 
-**Training vs. test data.** The logistic regression got almost the same accuracy in-sample, with cross-validation and on the test set (`r pct(comparison$accuracy[1])`%, `r pct(comparison$accuracy[2])`% and `r pct(comparison$accuracy[3])`%), so it isn't overfitting. The random forest did better on its own training data (`r pct(comparison$accuracy[4])`%) than on OOB (`r pct(comparison$accuracy[5])`%) or the test set (`r pct(comparison$accuracy[6])`%), which means it partly memorized the training data. For both models, the honest training estimate was close to the test accuracy.
+**Overfitting.** The logistic regression's training, cross-validated and test accuracies are almost the same (`r pct(comparison$accuracy[1])`%, `r pct(comparison$accuracy[2])`% and `r pct(comparison$accuracy[3])`%), so it does not overfit. The random forest did better on its own training data (`r pct(comparison$accuracy[4])`%) than on OOB (`r pct(comparison$accuracy[5])`%) or test data (`r pct(comparison$accuracy[6])`%), so it partly memorized the training set. KNN, with a large k, was stable.
 
-```{r roc, fig.width = 4, fig.height = 4}
-plot_roc(list("Logistic regression" = roc_logistic, "Random forest" = roc_rf))
-```
+**Test data.** All three models caught most Democratic voters (sensitivity `r pct(lr_test$sensitivity)`% to `r pct(rf_test$sensitivity)`%) but only about half of Republican voters (specificity `r pct(rf_test$specificity)`% to `r pct(lr_test$specificity)`%), because several groups are strongly Democratic while most Republican voters are White, a group that is close to evenly split. The differences in accuracy were not significant: compared with the logistic regression, McNemar's test gave p = `r sprintf("%.2f", mcnemar_result$p.value)` for the random forest and p = `r sprintf("%.2f", mcnemar_knn$p.value)` for KNN, and 10-fold cross-validation on all the data gave mean accuracies of `r pct(cv_summary$logistic_mean)`%, `r pct(cv_summary$rf_mean)`% and `r pct(cv_summary$knn_mean)`% (paired t-tests p = `r sprintf("%.2f", cv_t$p.value)` and `r sprintf("%.2f", cv_t_knn$p.value)`). The logistic regression's AUC was slightly higher than KNN's (DeLong p = `r sprintf("%.3f", delong_knn$p.value)`), because KNN's probability is just the share of Democrats among `r best_k` neighbors, many with identical traits, so it ranks voters less finely.
 
-```{r confusion, fig.height = 3}
-plot_confusion(list("Logistic regression" = test_prob, "Random forest" = rf_test_prob),
-               test_data$vote_pres, "Test-Data Confusion Matrices")
-```
-
-**Test data.** The logistic regression was a little more accurate (`r pct(lr_test$accuracy)`% vs. `r pct(rf_test$accuracy)`%) and had a slightly higher AUC (`r sprintf("%.3f", lr_test$auc)` vs. `r sprintf("%.3f", rf_test$auc)`), and the two ROC curves are almost on top of each other. Both models caught most Democratic voters (sensitivity `r pct(lr_test$sensitivity)`% and `r pct(rf_test$sensitivity)`%) but only about half of Republican voters (specificity `r pct(lr_test$specificity)`% and `r pct(rf_test$specificity)`%), and the random forest was even more lopsided. None of these differences were statistically significant. McNemar's test on the test-set predictions gave p = `r sprintf("%.2f", mcnemar_result$p.value)`, and DeLong's test comparing the AUCs gave p = `r sprintf("%.2f", delong_result$p.value)`. As a second check, we ran 10-fold cross-validation on all the complete-case data, and the average accuracies were `r pct(cv_summary$logistic_mean)`% for the logistic regression and `r pct(cv_summary$rf_mean)`% for the random forest (paired t-test p = `r sprintf("%.2f", cv_t$p.value)`).
-
-**Which model is better?** The two models are about equally accurate, so the extra flexibility of the random forest didn't really help. This suggests that the demographic effects are mostly simple differences between groups, which a logistic regression can already handle. We think the **logistic regression** is the better choice: it's at least as accurate, it doesn't overfit, and its odds ratios, confidence intervals and p-values tell us the direction and size of each effect, which the random forest can't do.
+**Which model is better?** Neither the random forest nor KNN beat the logistic regression, even though they can capture non-linear patterns. This suggests that the demographic effects are mostly simple differences between groups, and that the limit on accuracy comes from the traits themselves, not the model. We prefer the **logistic regression**: it is at least as accurate, does not overfit, and its odds ratios, confidence intervals and p-values show the direction and size of every effect.
 
 ## Strongest determinants of vote choice
 
@@ -307,34 +174,26 @@ kable(importance_compare %>%
         transmute(Characteristic = variable, `LR statistic` = LRT,
                   `Logistic rank` = logistic_rank,
                   `RF importance` = rf_importance, `RF rank` = rf_rank),
-      caption = "How the logistic regression (likelihood ratio test) and the random forest (permutation importance) rank each trait")
+      caption = "Ranking of the traits by the logistic regression (likelihood ratio test) and the random forest (permutation importance)")
 ```
 
-Even though the two models work very differently, they ranked the traits the same way. **Race and education are the strongest demographic predictors** of how people voted in 2024 (the logistic regression puts race slightly ahead, and the random forest has them about tied), followed by **gender** and then **social class**. **Age** has almost no effect once the other traits are taken into account. The small age gap we saw in Section 4.6 seems to come from age being related to the other traits. For example, older respondents in our sample are more likely to be White.
+The logistic regression and the random forest ranked the traits the same way: **race and education** first (the random forest has them nearly tied), then **gender** and **social class**, with **age** last. The small age gap in the plots seems to come from age being related to the other traits; for example, older respondents in our sample are more likely to be White.
 
-## Reference: adding party identification
+**Adding party identification.** With party ID added, the logistic regression's test accuracy jumps from `r pct(lr_test$accuracy)`% to `r pct(party_metrics$accuracy)`% (AUC `r sprintf("%.3f", party_metrics$auc)`), and KNN's from `r pct(knn_test$accuracy)`% to `r pct(knn_party_metrics$accuracy)`%. Party ID nearly decides the vote; demographics explain only part of any one person's choice.
 
-When we add party ID to the logistic regression, the test accuracy jumps from `r pct(lr_test$accuracy)`% to `r pct(party_metrics$accuracy)`% and the AUC goes from `r sprintf("%.3f", lr_test$auc)` to `r sprintf("%.3f", party_metrics$auc)`. So party ID pretty much decides the vote. The demographic traits are clearly related to the vote, but they only explain part of any one person's choice.
-
-## Limitations
-
-- **Missing data.** The models leave out the `r n_missing_rows` people with a missing demographic value (`r pct(n_missing_rows / nrow(anes_processed))`%). We didn't try multiple imputation to see if that would change anything.
-- **Small groups.** The Nonbinary and Other gender groups and the Asian, Middle Eastern/North African and Multiracial/Other groups are small, so their estimates aren't very precise.
-- **Survey weights.** We didn't use the ANES survey weights, which adjust the sample to match the U.S. population. Because of that, our percentages shouldn't be taken as estimates for all U.S. voters.
-- **One test set.** The test set has `r nrow(test_data)` people, so the test accuracy has a margin of error of about ±`r round(100 * 1.96 * sqrt(lr_test$accuracy * (1 - lr_test$accuracy) / nrow(test_data)), 1)` percentage points. Our cross-validation check helps with this.
-- **Study design.** The data are self-reported, only include people who said they voted for a Democrat or Republican, and come from a survey rather than an experiment, so we can't say any trait causes someone's vote.
+**Limitations.** The models drop `r n_missing_rows` people with missing values and we did not try multiple imputation; several groups (Nonbinary, Other gender, Asian, Middle Eastern/North African) are small; we did not use the ANES survey weights, so our percentages are not estimates for all U.S. voters; the single test set of `r nrow(test_data)` people gives an accuracy margin of error of about ±`r round(100 * 1.96 * sqrt(lr_test$accuracy * (1 - lr_test$accuracy) / nrow(test_data)), 1)` points (our cross-validation check helps); and the data are self-reported and observational, so no trait can be said to cause a vote.
 
 # Conclusion
 
-Vote choice in the 2024 presidential election was different across every trait we looked at, but some traits mattered a lot more than others. Party ID almost completely decided the vote. Among the demographic traits, race and education mattered the most, then gender and social class, and age barely mattered once we accounted for everything else. Most of what we expected in our half-way report turned out to be true, with one exception. We thought the working-class pattern would go away once we controlled for education, but working-class respondents still had significantly lower odds of voting Democratic. Demographics alone only predict someone's vote a little better than guessing the bigger group (about 64% vs. 57%), and both models had the hardest time with Republican voters. Since the logistic regression and random forest did about the same, we went with the logistic regression because it's simpler and easier to interpret.
+Vote choice in 2024 differed across every trait we studied, but some traits mattered far more than others. Party ID almost decided the vote. Among demographics, race and education mattered most, then gender and social class, and age barely mattered once the other traits were accounted for. One finding surprised us: we expected the working-class pattern to disappear once we controlled for education, but working-class respondents still had significantly lower odds of voting Democratic. Demographics alone predict a vote only somewhat better than guessing (about 64% vs. 57%), and all three models had the most trouble with Republican voters. Since the logistic regression, random forest and KNN performed about the same, we chose the logistic regression because it is the simplest to interpret. In future work, we would like to use the survey weights, impute missing values, add issue positions or other attitudes as predictors, and test interactions such as race by education directly in the model.
 
 # Project Information
 
-## Contributions
+**Contributions.**
 Eva: Wrote the Readme files and did the data cleaning and some of the processing for the dataset. Created 11_DataCleaning and 12_RData and 00_requirements. Found the dataset, created the repository, proposed the idea for the project. Added some explanation for dropped/missing values per TA instruction.
 
-Dennis: I contributed to the data analysis in 13_Analysis.Rmd. I also restructured the project workflow by separating the data processing and data visualization steps into their own files (21_DataProcessing.Rmd and 31_DataVisualization.Rmd), which made the pipeline easier to follow and maintain. In addition, I made several improvements to the data cleaning file (11_DataCleaning.Rmd) and fixed issues in the final report (FinalReport.Rmd)
+Dennis: I built the k-nearest neighbors model (44_KNNModel.Rmd), including the one-hot encoding of the predictors, the choice of k by 10-fold cross-validation and the KNN helper functions in 02_funct_Models.R, and added KNN to the model comparison (50_ModelComparison.Rmd). I also revised the final report to include KNN and fit the page limit, wrote plot_vote_share_grid() to combine the single-trait plots into one figure, and added the logistic regression assumption checks (multicollinearity with gvif_table(), linearity of age, influential points and separation). Earlier, I contributed to the data analysis in 13_Analysis.Rmd, separated the data processing and visualization steps into 21_DataProcessing.Rmd and 31_DataVisulization.Rmd, and made several improvements to 11_DataCleaning.Rmd.
 
 Kenneth: I handled the visualizations and completed the remaining required files, including the processing code, function files, README, and the first draft of the final report.
 
-## Github Link : https://github.com/eevs23/STAT107Final
+**GitHub:** https://github.com/eevs23/STAT107Final

@@ -27,13 +27,13 @@ vote_colors <- c(Democrat = "#2166AC", Republican = "#B2182B")
 # Output: a ggplot object (print it, or let the Rmd chunk display it)
 plot_vote_share <- function(data, var, title, xlab, order = NULL) {
   plot_data <- data %>% filter(!is.na(.data[[var]]))
-
+  
   if (!is.null(order)) {
     plot_data[[var]] <- factor(plot_data[[var]], levels = order)
   }
-
+  
   group_counts <- table(plot_data[[var]])
-
+  
   ggplot(plot_data, aes(x = .data[[var]], fill = vote_pres)) +
     geom_bar(position = "fill") +
     scale_x_discrete(
@@ -108,7 +108,7 @@ plot_vote_heatmap <- function(data, var_x, var_y, title, xlab, ylab, min_n = 20)
            label = ifelse(n >= min_n,
                           paste0(round(100 * pct_dem), "%\n(n = ", n, ")"),
                           paste0("n = ", n)))
-
+  
   ggplot(cells, aes(x = x, y = y, fill = pct_shown)) +
     geom_tile(color = "white", linewidth = 1) +
     geom_text(aes(label = label), size = 2.8, color = "grey10") +
@@ -122,4 +122,45 @@ plot_vote_heatmap <- function(data, var_x, var_y, title, xlab, ylab, min_n = 20)
                           " respondents and are not colored.")) +
     theme_minimal() +
     theme(panel.grid = element_blank())
+}
+
+
+# plot_vote_share_grid()
+# Horizontal stacked 100% bar charts in one figure, one panel per categorical
+# variable, so the vote share across the categories of every characteristic
+# can be compared at a glance (and the report stays short). The number of
+# respondents in each category is printed after its label.
+# Inputs:
+#   data  - data frame with a `vote_pres` column (e.g. anes_processed)
+#   vars  - named character vector: names are panel titles, values are
+#           column names (e.g. c("Race / ethnicity" = "race"))
+#   title - plot title
+#   ncol  - number of panel columns (default 2)
+# Output: a ggplot object
+plot_vote_share_grid <- function(data, vars, title, ncol = 2) {
+  plot_data <- map_dfr(names(vars), function(panel) {
+    v <- vars[[panel]]
+    d <- data %>% filter(!is.na(.data[[v]]))
+    values <- factor(d[[v]])
+    counts <- table(values)
+    data.frame(panel = panel, vote_pres = d$vote_pres,
+               category = paste0(as.character(values), " (n = ",
+                                 as.integer(counts[as.character(values)]), ")"),
+               order = as.integer(values))
+  }) %>%
+    mutate(panel = factor(panel, levels = names(vars)),
+           # first category at the top of each panel
+           category = reorder(category, -(order + 100 * as.integer(panel))))
+  
+  ggplot(plot_data, aes(x = category, fill = vote_pres)) +
+    geom_bar(position = position_fill(reverse = TRUE), width = 0.75) +
+    geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey30", linewidth = 0.3) +
+    coord_flip() +
+    facet_wrap(~ panel, scales = "free_y", ncol = ncol) +
+    scale_y_continuous(labels = scales::percent, breaks = c(0, 0.25, 0.5, 0.75, 1)) +
+    scale_fill_manual(values = vote_colors) +
+    labs(title = title, x = NULL, y = "Share of respondents", fill = "Presidential vote") +
+    theme_minimal(base_size = 9) +
+    theme(legend.position = "bottom", panel.grid.major.y = element_blank(),
+          strip.text = element_text(face = "bold", hjust = 0))
 }
