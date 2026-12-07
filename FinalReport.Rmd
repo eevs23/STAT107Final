@@ -4,10 +4,10 @@ title: Who Voted for Whom in 2024? Demographics, Social Class and Party Identifi
 subtitle: "STAT 107 Final Project Report"
 date: "December 2026"
 output:
-  pdf_document:
-    number_sections: true
   html_document:
     df_print: paged
+  pdf_document:
+    number_sections: true
 fontsize: 11pt
 geometry: margin=1in
 abstract: "We used the 2024 American National Election Studies (ANES) survey to see
@@ -25,7 +25,7 @@ abstract: "We used the 2024 American National Election Studies (ANES) survey to 
   mattered once the other traits were accounted for. We picked the logistic regression
   because it was as accurate as the others, did not overfit and is easiest to interpret.
   The sample is unweighted and observational, so these results are associations, not
-  causes.\n"
+  causes."
 ---
 
 ```{r setup, include=FALSE}
