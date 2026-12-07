@@ -4,28 +4,14 @@ title: Who Voted for Whom in 2024? Demographics, Social Class and Party Identifi
 subtitle: "STAT 107 Final Project Report"
 date: "December 2026"
 output:
-  html_document:
-    df_print: paged
   pdf_document:
     number_sections: true
+  html_document:
+    df_print: paged
 fontsize: 11pt
 geometry: margin=1in
 abstract: "We used the 2024 American National Election Studies (ANES) survey to see
-  which traits are linked to voting Democratic or Republican for president. After
-  cleaning, we kept the 3,603 people who voted for one of the two major-party candidates
-  and compared vote choice across age, gender, race and ethnicity, education, social
-  class and party identification. Vote choice differed significantly across every
-  trait. Party identification almost matched the vote, so we left it out of our main
-  models and predicted each person's vote from the five demographic traits with a
-  logistic regression, a random forest and k-nearest neighbors (KNN), using a training
-  set and a test set. All three models beat guessing the bigger group (57.4% of the
-  test set), but not by much: the logistic regression got 63.6% right, the random
-  forest 62.9% and KNN 63.9%, and the differences in accuracy were not significant.
-  Race and education mattered most, then gender and social class, while age barely
-  mattered once the other traits were accounted for. We picked the logistic regression
-  because it was as accurate as the others, did not overfit and is easiest to interpret.
-  The sample is unweighted and observational, so these results are associations, not
-  causes."
+which traits are linked to voting Democratic or Republican for president. After cleaning, we kept the 3,603 people who voted for one of the two major-party candidates and compared vote choice across age, gender, race and ethnicity, education, social class and party identification. Vote choice differed significantly across every trait. Party identification almost matched the vote, so we left it out of our mainmodels and predicted each person's vote from the five demographic traits with a logistic regression, a random forest and k-nearest neighbors (KNN), using a training set and a test set. All three models beat guessing the bigger group (57.4% of the forest 62.9% and KNN 63.9%, and the differences in accuracy were not significant.Race and education mattered most, then gender and social class, while age barely mattered once the other traits were accounted for. We picked the logistic regressionbecause it was as accurate as the others, did not overfit and is easiest to interpret.The sample is unweighted and observational, so these results are associations, not causes."
 ---
 
 ```{r setup, include=FALSE}
